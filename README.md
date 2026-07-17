@@ -1,0 +1,185 @@
+# Litestar + LangGraph + Langfuse Boilerplate
+
+A batteries-included starting point for a traced LLM chat service, built with a
+strict **hexagonal architecture**: [Litestar](https://litestar.dev) at the HTTP
+edge, [LangGraph](https://langchain-ai.github.io/langgraph/) for the agent, and
+[Langfuse](https://langfuse.com) for observability — each kept behind a port so
+none of them leaks into the core.
+
+It clones and runs with two commands (`docker compose up -d`, `uv run ...`), no
+external accounts required. It is **not** production-hardened as shipped — see
+[Security posture](#security-posture) before exposing it to anyone but yourself.
+
+## Architecture
+
+Three layers, one direction of dependency (`app > adapters > domain`):
+
+- **`src/domain/`** — the core. Errors, models, ports (interfaces), the
+  LangGraph graph, and the `AgentService`. Imports only stdlib, `langgraph`, and
+  `langchain_core`. It never imports Litestar or Langfuse — that rule is enforced
+  by import-linter (`.importlinter`).
+- **`src/adapters/`** — concrete implementations of the domain's ports: LLM
+  providers (`openai`, `fake`), the in-memory checkpointer, the observability
+  adapters (`langfuse`, `noop`), and the HTTP surface (schemas, guards, rate
+  limiter, controllers).
+- **`src/app/`** — the single composition root. `AppPlugin` reads settings,
+  runs startup guards, builds every adapter, compiles the graph once, constructs
+  the singleton service, and wires everything into Litestar. Nothing else
+  constructs adapters or reads the environment.
+
+The one clever seam: observability metadata (and the Langfuse callback object)
+travels through the domain as an opaque `TraceHandle`, so the graph can be traced
+without the domain ever importing Langfuse.
+
+## Project layout
+
+```
+.
+├── compose.yaml            # Langfuse infra only (dev defaults) — see "Running Langfuse"
+├── compose.prod.yaml       # skeleton overlay — see "Beyond local dev"
+├── .env.example            # copy to .env; every value is a safe local placeholder
+├── .importlinter           # hexagonal layering + domain-purity contracts
+├── justfile                # uv run / docker compose / check task recipes
+├── pyproject.toml          # pinned deps, ruff config, pytest config
+├── .github/workflows/ci.yml
+├── src/
+│   ├── domain/              # framework-free core
+│   ├── adapters/            # llm/, checkpoint/, tracing/, http/
+│   └── app/                 # composition root: config.py, plugin.py, asgi.py
+└── tests/
+    ├── domain/               # zero web server, zero Docker
+    ├── adapters/
+    └── http/                 # Litestar TestClient, fake LLM + noop tracer
+```
+
+## Prerequisites
+
+- [`uv`](https://docs.astral.sh/uv/) for the Python app.
+- **Docker** — for the Langfuse half **only**. The Python app itself is **NOT
+  containerized**; `compose.yaml` runs Langfuse's infrastructure and
+  nothing else.
+- Optionally [`just`](https://github.com/casey/just) for the task recipes.
+
+## Quickstart
+
+```bash
+# 1. Create your local config from the template.
+cp .env.example .env
+
+# 2. Bring up the Langfuse infrastructure stack.
+docker compose up -d
+
+# 3. Wait until every service reports healthy.
+docker compose ps
+
+# 4. Install the Python dependencies.
+uv sync --extra dev
+
+# 5. Run the app (NOT in Docker — it runs on the host).
+uv run litestar --app app.asgi:app run
+```
+
+Then call the chat endpoint (the `X-API-Key` value is the `API_KEY` from `.env`):
+
+```bash
+curl -X POST http://127.0.0.1:8000/chat \
+  -H "Content-Type: application/json" \
+  -H "X-API-Key: local-dev-api-key-change-me" \
+  -d '{"message": "Hello there"}'
+```
+
+The response carries `session_id`, `reply`, and `trace_id`.
+
+## Configuration
+
+Every variable below has a working local-dev default in `.env.example` — you
+don't need to change anything to run the quickstart above.
+
+**Application** (`src/app/config.py`, read from `.env`):
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `AUTH_ENABLED` | `true` | Requires `X-API-Key` on `/chat` when true. Refuses to start if true with no `API_KEY` set. |
+| `API_KEY` | — | The shared key clients must send. |
+| `LLM_PROVIDER` | `openai` | Selects the adapter in `src/adapters/llm/`. |
+| `LLM_MODEL` | `gpt-4o-mini` | Passed to `init_chat_model`. |
+| `OPENAI_API_KEY` | — | Required unless `USE_FAKE_LLM=true`. |
+| `USE_FAKE_LLM` | `false` | Runs the deterministic offline provider — no credentials, no network. |
+| `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` / `LANGFUSE_BASE_URL` | — | Tracing client config. Missing/unreachable → falls back to a no-op tracer, chat keeps working. |
+| `RATE_LIMIT_MAX_REQUESTS` / `RATE_LIMIT_WINDOW_SECONDS` | `30` / `60` | In-memory, per-client-IP sliding window on `/chat` only. See [Security posture](#security-posture) for its limits. |
+| `WORKERS` | `1` | Refuses to start with `>1` unless the checkpointer is persistent (the shipped one isn't). |
+| `HOST` / `PORT` | `127.0.0.1` / `8000` | Where the app itself listens. |
+
+**Langfuse infrastructure** (`compose.yaml`, read from `.env`): database/cache/object-storage
+credentials for the self-hosted stack, plus `LANGFUSE_INIT_*` — headless bootstrap
+variables that auto-create an org, project, admin user, and matching API keypair
+on first `docker compose up`, so there's no manual sign-up step. Full list and
+defaults are in `.env.example`.
+
+## Viewing traces
+
+Open <http://localhost:3000> and sign in with the placeholder credentials from
+`.env.example` (`LANGFUSE_INIT_USER_EMAIL` / `LANGFUSE_INIT_USER_PASSWORD`). Your
+chat calls appear under the bootstrapped project. If Langfuse is not configured,
+the app falls back to a no-op tracer and chat keeps working — `trace_id` is then
+an empty string.
+
+## Swapping the LLM provider
+
+Providers implement `LLMProviderPort` (see `src/domain/ports.py`) and live in
+`src/adapters/llm/`. To add one, write a class with `get_model()` returning a
+`BaseChatModel`, then select it in the composition root
+(`src/app/plugin.py`). Set `USE_FAKE_LLM=true` to run the deterministic
+offline provider with no credentials.
+
+## Running tests and checks
+
+```bash
+just check   # import-linter + ruff + pytest
+just test    # pytest only
+```
+
+The test suite runs entirely on the fake provider and no-op tracer — **no web
+server, no Docker, no credentials**. CI (`.github/workflows/ci.yml`) runs the
+same gates and never starts the Langfuse stack.
+
+## Security posture
+
+This boilerplate went through a full STRIDE + OWASP Top 10 review. Read it as:
+**safe to clone and run locally as-is; not safe to expose or fork into a real
+product without closing the gaps below.**
+
+Five findings are flagged **must-fix before anything beyond local dev**:
+
+| Finding | Gap | Where |
+|---|---|---|
+| Cross-session IDOR | A client-supplied `session_id` has no ownership check — any holder of the shared API key can read or continue anyone else's conversation. | `src/adapters/http/controllers.py`, `src/domain/service.py` |
+| Placeholder secrets | `compose.yaml` ships fixed dev secrets (including an all-zeros Langfuse `ENCRYPTION_KEY`) with silent fallback, and no TLS anywhere. | `compose.yaml` |
+| Rate limiter is weak | Per-process, per-IP only, unbounded memory growth, and every allowed request is a billed LLM call — a distributed source set defeats it and inflates your bill. | `src/adapters/http/rate_limit.py` |
+| `langfuse-web` publicly bound | Published on `0.0.0.0:3000` by default; combined with placeholder admin creds, anyone who can reach the port can log in. | `compose.yaml` |
+| Single shared API key | The entire auth model is one static key: no per-caller identity, no rotation, no revocation. | `src/adapters/http/guards.py`, `src/app/config.py` |
+
+`compose.prod.yaml` (see below) closes part of the secrets gap. The rest — rate
+limiting design, per-caller auth, TLS — are architectural changes, not config
+flags; treat this list as a checklist before this code handles real traffic or
+real users.
+
+Lower-severity items (dependency/CVE scanning in CI, near-total absence of
+security event logging, mutable-tag GitHub Actions) are documented but not
+blocking for local use.
+
+## Beyond local dev
+
+`compose.yaml` is a dev-only base — placeholder secrets, no TLS, published on
+every network interface. `compose.prod.yaml` is a **skeleton** overlay that
+turns those placeholders into required values you must set yourself, using a
+**separate** env file (never your dev `.env` — see the file's own header for why):
+
+```bash
+docker compose --env-file .env.production -f compose.yaml -f compose.prod.yaml up -d
+```
+
+It's a starting point, not a finished production config — it does not add TLS
+termination or change the app's own auth model. Put a reverse proxy in front of
+`langfuse-web` and work through the [Security posture](#security-posture) list
+before this serves anyone but you.

@@ -1,0 +1,76 @@
+# SKELETON — a starting point, not a ready-to-deploy production config.
+#
+# Use it layered on top of the dev base, with a SEPARATE env file — do not
+# reuse your dev `.env`, see the warning below:
+#   docker compose --env-file .env.production -f compose.yaml -f compose.prod.yaml up -d
+#
+# Compose file merging rules matter here: maps (like `environment`) are
+# overridden key-by-key by the highest-priority file, so the required-secret
+# overrides below cleanly replace the dev defaults. Lists (like `ports`) are
+# APPENDED, not replaced — that's why the network bind is a `${LANGFUSE_WEB_BIND}`
+# variable in the base file's `ports` entry instead of being overridden here; set
+# it in your production env file (e.g. `LANGFUSE_WEB_BIND=127.0.0.1` behind a
+# reverse proxy, or leave it published only on a private network interface).
+#
+# What this file does, and its one sharp edge:
+#   - The `${VAR:?message}` syntax below makes `docker compose` refuse to start
+#     when a variable has NO value from ANY source at all — confirmed by testing
+#     it with no env file loaded. But if you run it against your existing dev
+#     `.env` (which already sets these to the placeholder values), that counts
+#     as "set" and the guard does nothing — you'll silently get the dev secrets
+#     in a "production" stack. This file only protects against forgetting a
+#     variable entirely, NOT against reusing the checked-in dev defaults. Use a
+#     dedicated `.env.production` that never contains the placeholder values.
+#
+# What this file deliberately does NOT do (still your job before this is real):
+#   - No TLS. Put a reverse proxy (Caddy, Traefik, nginx) in front of
+#     langfuse-web and terminate TLS there — nothing here does it for you.
+#   - No change to the app's own auth model. The single shared API key
+#     (finding F-006) and the rate limiter's per-process/per-IP design
+#     (finding F-003) still need real fixes before this serves real traffic.
+#   - No headless admin bootstrap review. LANGFUSE_INIT_* auto-creates an
+#     admin user with a password you set below — decide deliberately whether
+#     that's acceptable for your deployment, or provision the admin account
+#     some other way and drop these variables instead.
+#
+# See the security hardening checklist (security/hardening-checklist, change
+# `boilerplate-setup`) for the full list of what's still open.
+
+services:
+  langfuse-web:
+    environment:
+      NEXTAUTH_SECRET: ${NEXTAUTH_SECRET:?Set a real NEXTAUTH_SECRET for production — do not reuse the dev default}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:?Set a real 64-char hex ENCRYPTION_KEY for production (openssl rand -hex 32) — do not reuse the all-zeros dev default}
+      SALT: ${SALT:?Set a real SALT for production — do not reuse the dev default}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set a real Postgres password for production}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?Set a real ClickHouse password for production}
+      REDIS_AUTH: ${REDIS_AUTH:?Set a real Redis password for production}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?Set a real MinIO password for production}
+      LANGFUSE_INIT_USER_PASSWORD: ${LANGFUSE_INIT_USER_PASSWORD:?Set a real password for the bootstrapped Langfuse admin user, or remove the LANGFUSE_INIT_* variables and provision the admin account another way}
+
+  langfuse-worker:
+    environment:
+      NEXTAUTH_SECRET: ${NEXTAUTH_SECRET:?Set a real NEXTAUTH_SECRET for production — do not reuse the dev default}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:?Set a real 64-char hex ENCRYPTION_KEY for production (openssl rand -hex 32) — do not reuse the all-zeros dev default}
+      SALT: ${SALT:?Set a real SALT for production — do not reuse the dev default}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set a real Postgres password for production}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?Set a real ClickHouse password for production}
+      REDIS_AUTH: ${REDIS_AUTH:?Set a real Redis password for production}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?Set a real MinIO password for production}
+
+  postgres:
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set a real Postgres password for production}
+
+  clickhouse:
+    environment:
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?Set a real ClickHouse password for production}
+
+  redis:
+    command: ["redis-server", "--requirepass", "${REDIS_AUTH:?Set a real Redis password for production}"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_AUTH:?Set a real Redis password for production}", "ping"]
+
+  minio:
+    environment:
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?Set a real MinIO password for production}

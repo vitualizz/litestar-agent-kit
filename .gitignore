@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.import_linter_cache/
+
+# uv / venv
+.venv/
+
+# Environment secrets — never commit the real .env, only .env.example
+.env
+
+# Editors / OS
+.DS_Store
+
+# ASDT local tooling state — not part of the shipped boilerplate
+.asdt/

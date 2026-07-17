@@ -1,0 +1,22 @@
+[importlinter]
+root_packages =
+    domain
+    adapters
+    app
+include_external_packages = True
+
+[importlinter:contract:layers]
+name = Hexagonal layering: app > adapters > domain
+type = layers
+layers =
+    app
+    adapters
+    domain
+
+[importlinter:contract:domain-no-frameworks]
+name = Domain must not import frameworks
+type = forbidden
+source_modules = domain
+forbidden_modules =
+    litestar
+    langfuse
