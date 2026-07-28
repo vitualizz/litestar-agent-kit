@@ -14,14 +14,18 @@ external accounts required. It is **not** production-hardened as shipped — see
 
 Three layers, one direction of dependency (`app > adapters > domain`):
 
-- **`src/domain/`** — the core. Errors, models, ports (interfaces), the
-  LangGraph graph, and the `AgentService`. Imports only stdlib, `langgraph`, and
-  `langchain_core`. It never imports Litestar or Langfuse — that rule is enforced
-  by import-linter (`.importlinter`).
+- **`src/domain/`** — the core. Errors, models, ports (interfaces), and the
+  generic `AgentEngine` — a chat-free orchestrator that runs any compiled
+  LangGraph over a mapping-shaped state and returns a plain `AgentResult`. It
+  imports only stdlib, `langgraph`, and `langchain_core`, and holds **zero**
+  chat-specific types. It never imports Litestar or Langfuse — that rule is
+  enforced by import-linter (`.importlinter`).
 - **`src/adapters/`** — concrete implementations of the domain's ports: LLM
   providers (`openai`, `fake`), the in-memory checkpointer, the observability
-  adapters (`langfuse`, `noop`), and the HTTP surface (schemas, guards, rate
-  limiter, controllers).
+  adapters (`langfuse`, `noop`), the HTTP surface (schemas, guards, rate
+  limiter, controllers), and `chat/` — the concrete chat wiring (`build_chat_graph`
+  and the `AgentService` wrapper) built on top of `AgentEngine` as a worked
+  example other adapters can mirror.
 - **`src/app/`** — the single composition root. `AppPlugin` reads settings,
   runs startup guards, builds every adapter, compiles the graph once, constructs
   the singleton service, and wires everything into Litestar. Nothing else
@@ -131,6 +135,76 @@ Providers implement `LLMProviderPort` (see `src/domain/ports.py`) and live in
 `BaseChatModel`, then select it in the composition root
 (`src/app/plugin.py`). Set `USE_FAKE_LLM=true` to run the deterministic
 offline provider with no credentials.
+
+## Building a non-chat agent
+
+The core is generic: `AgentService` is just the chat-shaped wrapper the
+boilerplate ships. Underneath sits `AgentEngine` (`src/domain/engine.py`), which
+runs *any* compiled LangGraph over a mapping-shaped state and returns an
+`AgentResult` (`context_id`, `output`, `trace_id`). Use this decision tree to
+pick your layer:
+
+- **Q1 — Is your agent a conversational chatbot (message in, reply out, turn
+  history)?** **Yes →** use `AgentService` (the chat wrapper) as-is. **No →** Q2.
+- **Q2 — Is your input structured, non-chat data (documents, records, tool
+  params)?** **Yes →** use `AgentEngine` directly with `input={...}` shaped to
+  your graph's state.
+- **Q3 — Do you need conversation-shaped state (accumulating messages, thread
+  persistence)?** **Yes →** run `AgentEngine` with a `context_id` as the thread
+  key and `add_messages` in your state; wire a checkpointer. **No →** run
+  single-shot with no checkpointer.
+- **Q4 — Do you need per-call trace metadata (doc id, tenant)?** **Yes →** pass
+  `metadata={...}` to `engine.run` — it merges into the trace; reserved
+  `langfuse_*` keys are protected and sensitive-looking keys are redacted.
+  Per-engine tags go in the `AgentEngine(tags=...)` constructor.
+
+| | **AgentService** (chat) | **AgentEngine** (generic) |
+|---|---|---|
+| Input | `message: str` | raw graph state `dict` |
+| Output | `reply: str` via `_extract_reply` | raw graph state `dict` (`result.output`) |
+| Tags | fixed `"chat"` | your `tags=(...)` |
+| Persistence | thread by `session_id`/`context_id` | your `context_id` + your checkpointer |
+| Errors | chat reply extraction on top | `DomainError` passthrough |
+| `trace_id` under noop | `""` | `""` |
+
+The chat adapter (`src/adapters/chat/`) is the reference wiring. A non-chat
+agent — say, a document summarizer — wraps `AgentEngine` the same way
+(illustrative, not a shipped/importable module):
+
+```python
+from typing import TypedDict
+
+from langgraph.graph import END, START, StateGraph
+from langgraph.graph.state import CompiledStateGraph
+
+from domain.engine import AgentEngine
+
+
+class SummarizeState(TypedDict):
+    document: str
+    summary: str
+
+
+def build_summarize_graph(model, checkpointer) -> CompiledStateGraph:
+    def summarize(state: SummarizeState) -> dict:
+        result = model.invoke(f"Summarize:\n\n{state['document']}")
+        return {"summary": result.content}
+
+    builder = StateGraph(SummarizeState)
+    builder.add_node("summarize", summarize)
+    builder.add_edge(START, "summarize")
+    builder.add_edge("summarize", END)
+    return builder.compile(checkpointer=checkpointer)
+
+
+async def summarize_document(engine: AgentEngine, doc_id: str, text: str) -> str:
+    result = await engine.run(
+        input={"document": text},
+        context_id=doc_id,
+        metadata={"doc_id": doc_id, "kind": "summary"},
+    )
+    return result.output["summary"]
+```
 
 ## Running tests and checks
 

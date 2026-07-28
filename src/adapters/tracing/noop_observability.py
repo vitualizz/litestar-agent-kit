@@ -5,10 +5,11 @@ while doing nothing, so the chat path works unchanged with tracing simply
 absent. Trace ids are `None`, which the service surfaces as an empty string.
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from domain.models import TraceHandle
+from domain.ports import _NO_METADATA
 
 
 class NoopObservability:
@@ -17,11 +18,18 @@ class NoopObservability:
     def start_trace(
         self,
         *,
-        session_id: str,
+        context_id: str,
         user_id: str | None = None,
         tags: Sequence[str] = (),
+        metadata: Mapping[str, Any] = _NO_METADATA,
     ) -> TraceHandle:
-        return TraceHandle(session_id=session_id, user_id=user_id, tags=tuple(tags), raw=None)
+        return TraceHandle(
+            context_id=context_id,
+            user_id=user_id,
+            tags=tuple(tags),
+            metadata=metadata,
+            raw=None,
+        )
 
     def config_for(self, handle: TraceHandle) -> dict[str, Any]:
         return {}

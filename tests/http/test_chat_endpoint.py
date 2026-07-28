@@ -4,12 +4,12 @@ import pytest
 from litestar import Litestar
 from litestar.testing import TestClient
 
+from adapters.chat.service import AgentService
 from adapters.http.guards import API_KEY_HEADER
 from adapters.llm.fake_provider import CANNED_REPLY
 from app.config import Settings
 from app.plugin import AppPlugin
 from domain.errors import LLMConfigurationError
-from domain.service import AgentService
 
 # Mirrors the key wired into the `client` fixture in conftest.py.
 TEST_API_KEY = "test-secret-key"

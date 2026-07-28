@@ -10,13 +10,13 @@ from collections.abc import Iterator
 import pytest
 from litestar.testing import TestClient
 
+from adapters.chat.graph import build_chat_graph
+from adapters.chat.service import AgentService
 from adapters.checkpoint.memory_checkpointer import MemoryCheckpointer
 from adapters.llm.fake_provider import FakeProvider
 from adapters.tracing.noop_observability import NoopObservability
 from app.config import Settings
 from app.plugin import AppPlugin
-from domain.graph import build_chat_graph
-from domain.service import AgentService
 
 TEST_API_KEY = "test-secret-key"
 

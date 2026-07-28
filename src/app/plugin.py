@@ -13,6 +13,8 @@ from litestar.config.app import AppConfig
 from litestar.exceptions import ImproperlyConfiguredException, ValidationException
 from litestar.plugins import InitPluginProtocol
 
+from adapters.chat.graph import build_chat_graph
+from adapters.chat.service import AgentService
 from adapters.checkpoint.memory_checkpointer import MemoryCheckpointer
 from adapters.http.controllers import ChatController
 from adapters.http.guards import SETTINGS_STATE_KEY
@@ -22,10 +24,8 @@ from adapters.llm.openai_provider import OpenAIProvider
 from adapters.tracing.langfuse_observability import LangfuseObservability
 from adapters.tracing.noop_observability import NoopObservability
 from app.config import Settings
-from domain.errors import LLMConfigurationError, LLMUpstreamError
-from domain.graph import build_chat_graph
+from domain.errors import InvalidAgentInputError, LLMConfigurationError, LLMUpstreamError
 from domain.ports import CheckpointerPort, LLMProviderPort, ObservabilityPort
-from domain.service import AgentService
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +34,7 @@ AGENT_SERVICE_STATE_KEY = "agent_service"
 HTTP_SERVICE_UNAVAILABLE = 503
 HTTP_BAD_GATEWAY = 502
 HTTP_UNPROCESSABLE_ENTITY = 422
+HTTP_BAD_REQUEST = 400
 
 
 class AppPlugin(InitPluginProtocol):
@@ -73,6 +74,7 @@ class AppPlugin(InitPluginProtocol):
                 ValidationException: _handle_validation_error,
                 LLMConfigurationError: _handle_llm_configuration_error,
                 LLMUpstreamError: _handle_llm_upstream_error,
+                InvalidAgentInputError: _handle_invalid_agent_input_error,
             }
         )
         app_config.on_shutdown.append(_make_flush_hook(observability))
@@ -143,4 +145,11 @@ def _handle_llm_upstream_error(_request: Request, exc: LLMUpstreamError) -> Resp
     return Response(
         content={"error": "llm_upstream", "detail": str(exc)},
         status_code=HTTP_BAD_GATEWAY,
+    )
+
+
+def _handle_invalid_agent_input_error(_request: Request, exc: InvalidAgentInputError) -> Response:
+    return Response(
+        content={"error": "invalid_agent_input", "detail": str(exc)},
+        status_code=HTTP_BAD_REQUEST,
     )

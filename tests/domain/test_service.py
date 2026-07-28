@@ -1,10 +1,10 @@
 """Unit tests for AgentService with fake provider and no-op observability."""
 
+from adapters.chat.graph import build_chat_graph
+from adapters.chat.service import AgentService
 from adapters.checkpoint.memory_checkpointer import MemoryCheckpointer
 from adapters.llm.fake_provider import CANNED_REPLY, FakeProvider
 from adapters.tracing.noop_observability import NoopObservability
-from domain.graph import build_chat_graph
-from domain.service import AgentService
 
 
 def build_service() -> AgentService:

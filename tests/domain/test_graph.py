@@ -27,7 +27,7 @@ async def test_graph_persists_history_across_turns() -> None:
 
 
 def build_graph():
-    from domain.graph import build_chat_graph
+    from adapters.chat.graph import build_chat_graph
 
     provider = FakeProvider()
     checkpointer = MemoryCheckpointer()

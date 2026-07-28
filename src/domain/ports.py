@@ -5,13 +5,18 @@ the domain at composition time. Keeping these as `Protocol` types means adapters
 satisfy them structurally without importing the domain's abstractions.
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from types import MappingProxyType
 from typing import Any, Protocol, runtime_checkable
 
 from langchain_core.language_models import BaseChatModel
 from langgraph.checkpoint.base import BaseCheckpointSaver
 
 from domain.models import TraceHandle
+
+# The canonical empty-metadata sentinel: a read-only mapping shared as the default
+# for every trace so no mutable default is ever aliased across calls.
+_NO_METADATA: Mapping[str, Any] = MappingProxyType({})
 
 
 @runtime_checkable
@@ -42,9 +47,10 @@ class ObservabilityPort(Protocol):
     def start_trace(
         self,
         *,
-        session_id: str,
+        context_id: str,
         user_id: str | None = None,
         tags: Sequence[str] = (),
+        metadata: Mapping[str, Any] = _NO_METADATA,
     ) -> TraceHandle: ...
 
     def config_for(self, handle: TraceHandle) -> dict[str, Any]: ...

@@ -1,4 +1,4 @@
-"""The conversation graph.
+"""The conversation graph for the chat adapter.
 
 A minimal single-node LangGraph state machine: it feeds the running message
 history to the model and appends the model's reply. Persistence and the model

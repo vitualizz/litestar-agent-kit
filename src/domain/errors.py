@@ -24,3 +24,11 @@ class LLMUpstreamError(DomainError):
     Wraps network or provider-side failures so raw client exceptions never
     leak past the domain boundary. Maps to HTTP 502.
     """
+
+
+class InvalidAgentInputError(DomainError):
+    """The input handed to the agent engine is not a valid graph state.
+
+    Raised before any provider call when the caller passes a value the graph
+    cannot run on (for example, a non-mapping state). Maps to HTTP 400.
+    """

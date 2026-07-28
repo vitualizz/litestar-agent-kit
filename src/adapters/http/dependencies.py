@@ -2,7 +2,7 @@
 
 from litestar.datastructures import State
 
-from domain.service import AgentService
+from adapters.chat.service import AgentService
 
 AGENT_SERVICE_STATE_KEY = "agent_service"
 

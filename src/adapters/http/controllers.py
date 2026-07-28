@@ -3,11 +3,11 @@
 from litestar import Controller, get, post
 from litestar.status_codes import HTTP_200_OK
 
+from adapters.chat.service import AgentService
 from adapters.http.dependencies import provide_agent_service
 from adapters.http.guards import api_key_guard
 from adapters.http.rate_limit import rate_limit_guard
 from adapters.http.schemas import ChatRequest, ChatResponse
-from domain.service import AgentService
 
 
 class ChatController(Controller):
