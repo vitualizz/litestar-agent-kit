@@ -64,6 +64,56 @@ without the domain ever importing Langfuse.
   nothing else.
 - Optionally [`just`](https://github.com/casey/just) for the task recipes.
 
+## Using this as a template
+
+This repo is meant to be the starting point for *your* project, not something
+you stay attached to. Don't `git clone` it the normal way — that keeps this
+repo's full commit history and its `origin` remote pointed back here, which
+you don't want.
+
+**Option A — GitHub's "Use this template" button** (if enabled on this repo):
+click it on the repo page, name your new repo, and GitHub hands you a fresh
+repository with a single commit and zero shared history. This is the
+cleanest path when it's available.
+
+**Option B — shallow clone + reinit** (always works, no button required):
+
+```bash
+git clone --depth=1 https://github.com/vitualizz/litestar-agent-kit.git my-agent
+cd my-agent
+rm -rf .git
+git init
+git add -A
+git commit -m "Initial commit from litestar-agent-kit"
+```
+
+`--depth=1` skips downloading this repo's history in the first place;
+`rm -rf .git && git init` then detaches you from its remote entirely, so
+`git push` never tries to send your project back here.
+
+### Things to check before you start building
+
+- **Rename the project.** `pyproject.toml`'s `[project].name`/`description`,
+  and this README's title, still say "litestar-agent-kit" — update them so
+  errors, lockfiles, and package metadata reflect your project, not this one.
+- **Never reuse the committed secrets.** Every value in `.env.example` and the
+  `${VAR:-default}` fallbacks in `compose.yaml` is a fixed, publicly-known
+  placeholder — fine for `cp .env.example .env` on your laptop, not fine
+  anywhere another person or process can reach. Generate real values before
+  this leaves your machine (see [Beyond local dev](#beyond-local-dev)).
+- **`compose.yaml`'s top-level `name:`** is what Docker uses to namespace
+  containers/networks/volumes. If you keep more than one project cloned from
+  this template running locally at once, give each a distinct name or they'll
+  collide.
+- **Decide what happens to `src/adapters/chat/`.** It's the worked example,
+  not a required dependency — keep it if you're building a chat agent, or
+  replace it with your own adapter following the same pattern (see
+  [Building a non-chat agent](#building-a-non-chat-agent)).
+- **Reset `CHANGELOG.md`.** It currently documents *this template's* breaking
+  changes, not your project's history — clear it out and start your own.
+- **Read [Security posture](#security-posture) before this leaves your
+  laptop.** Nothing in this template is hardened for real traffic by default.
+
 ## Quickstart
 
 ```bash
