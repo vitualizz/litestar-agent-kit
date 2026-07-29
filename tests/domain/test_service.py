@@ -11,7 +11,7 @@ def build_service() -> AgentService:
     provider = FakeProvider()
     checkpointer = MemoryCheckpointer()
     graph = build_chat_graph(provider.get_model(), checkpointer.get_checkpointer())
-    return AgentService(graph=graph, observability=NoopObservability())
+    return AgentService(graph=graph, observability=NoopObservability(), namespace="chat")
 
 
 async def test_run_returns_canned_reply() -> None:

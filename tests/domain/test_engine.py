@@ -23,9 +23,16 @@ class StubGraph:
         return self._output
 
 
-def build_engine(output: dict[str, Any] | None = None) -> tuple[AgentEngine, StubGraph]:
+TEST_NAMESPACE = "test-agent"
+
+
+def build_engine(
+    output: dict[str, Any] | None = None, *, context_namespace: str = TEST_NAMESPACE
+) -> tuple[AgentEngine, StubGraph]:
     graph = StubGraph(output or {"result": "ok"})
-    engine = AgentEngine(graph=graph, observability=NoopObservability())
+    engine = AgentEngine(
+        graph=graph, observability=NoopObservability(), context_namespace=context_namespace
+    )
     return engine, graph
 
 
@@ -53,7 +60,7 @@ async def test_run_threads_context_id_into_graph_config() -> None:
 
     await engine.run(input={"some": "mapping"}, context_id="ctx-42")
 
-    assert graph.last_config["configurable"]["thread_id"] == "ctx-42"
+    assert graph.last_config["configurable"]["thread_id"] == "test-agent:ctx-42"
 
 
 async def test_run_rejects_non_mapping_input() -> None:

@@ -46,7 +46,9 @@ def agent_service(
         fake_provider.get_model(),
         memory_checkpointer.get_checkpointer(),
     )
-    return AgentService(graph=graph, observability=noop_observability)
+    return AgentService(
+        graph=graph, observability=noop_observability, namespace="chat", tags=("chat",)
+    )
 
 
 @pytest.fixture

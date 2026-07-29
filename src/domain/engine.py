@@ -17,6 +17,8 @@ from domain.errors import DomainError, InvalidAgentInputError, LLMUpstreamError
 from domain.models import AgentResult
 from domain.ports import _NO_METADATA, ObservabilityPort
 
+NAMESPACE_SEPARATOR = ":"
+
 
 class AgentEngine:
     """Runs a compiled graph once, with tracing attached, over generic state."""
@@ -26,11 +28,26 @@ class AgentEngine:
         *,
         graph: CompiledStateGraph,
         observability: ObservabilityPort,
+        context_namespace: str,
         tags: Sequence[str] = (),
     ) -> None:
+        if not context_namespace or not context_namespace.strip():
+            raise ValueError("AgentEngine requires a non-empty context_namespace.")
         self._graph = graph
         self._observability = observability
+        self._context_namespace = context_namespace
         self._tags = tuple(tags)
+
+    @classmethod
+    def for_agent(
+        cls,
+        *,
+        name: str,
+        graph: CompiledStateGraph,
+        observability: ObservabilityPort,
+        tags: Sequence[str] = (),
+    ) -> "AgentEngine":
+        return cls(graph=graph, observability=observability, context_namespace=name, tags=tags)
 
     async def run(
         self,
@@ -51,7 +68,9 @@ class AgentEngine:
 
         config = {
             **self._observability.config_for(handle),
-            "configurable": {"thread_id": resolved_context_id},
+            "configurable": {
+                "thread_id": f"{self._context_namespace}{NAMESPACE_SEPARATOR}{resolved_context_id}"
+            },
         }
 
         output = await self._invoke_graph(input, config)

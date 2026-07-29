@@ -6,6 +6,7 @@ attaching the `chat` tag, and returning a plain `ChatResult`. It knows nothing
 about HTTP, LLM vendors, or the tracing backend — only the engine it wraps.
 """
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from langchain_core.messages import BaseMessage, HumanMessage
@@ -15,6 +16,7 @@ from domain.engine import AgentEngine
 from domain.errors import LLMUpstreamError
 from domain.ports import ObservabilityPort
 
+DEFAULT_NAMESPACE = "chat"
 DEFAULT_TAGS = ("chat",)
 
 
@@ -30,8 +32,17 @@ class ChatResult:
 class AgentService:
     """Runs chat turns through the generic engine with the chat graph attached."""
 
-    def __init__(self, graph: CompiledStateGraph, observability: ObservabilityPort) -> None:
-        self._engine = AgentEngine(graph=graph, observability=observability, tags=DEFAULT_TAGS)
+    def __init__(
+        self,
+        graph: CompiledStateGraph,
+        observability: ObservabilityPort,
+        *,
+        namespace: str = DEFAULT_NAMESPACE,
+        tags: Sequence[str] = DEFAULT_TAGS,
+    ) -> None:
+        self._engine = AgentEngine.for_agent(
+            name=namespace, graph=graph, observability=observability, tags=tags
+        )
 
     async def run(
         self,

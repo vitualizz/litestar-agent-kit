@@ -9,12 +9,13 @@ window holds fewer than the configured maximum.
 import threading
 import time
 from collections import defaultdict, deque
+from collections.abc import Callable
 
 from litestar.connection import ASGIConnection
 from litestar.exceptions import TooManyRequestsException
 from litestar.handlers.base import BaseRouteHandler
 
-RATE_LIMITER_STATE_KEY = "rate_limiter"
+RATE_LIMITER_STATE_KEY_PREFIX = "rate_limiter:"
 UNKNOWN_CLIENT_KEY = "unknown"
 
 
@@ -40,9 +41,18 @@ class SlidingWindowRateLimiter:
             return True
 
 
-def rate_limit_guard(connection: ASGIConnection, _handler: BaseRouteHandler) -> None:
-    limiter: SlidingWindowRateLimiter = getattr(connection.app.state, RATE_LIMITER_STATE_KEY)
-    client = connection.client
-    key = client.host if client else UNKNOWN_CLIENT_KEY
-    if not limiter.allow(key):
-        raise TooManyRequestsException(detail="Rate limit exceeded. Try again shortly.")
+def rate_limiter_state_key(name: str) -> str:
+    return f"{RATE_LIMITER_STATE_KEY_PREFIX}{name}"
+
+
+def make_rate_limit_guard(name: str) -> Callable[[ASGIConnection, BaseRouteHandler], None]:
+    state_key = rate_limiter_state_key(name)
+
+    def rate_limit_guard(connection: ASGIConnection, _handler: BaseRouteHandler) -> None:
+        limiter: SlidingWindowRateLimiter = getattr(connection.app.state, state_key)
+        client = connection.client
+        key = client.host if client else UNKNOWN_CLIENT_KEY
+        if not limiter.allow(key):
+            raise TooManyRequestsException(detail="Rate limit exceeded. Try again shortly.")
+
+    return rate_limit_guard

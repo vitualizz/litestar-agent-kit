@@ -22,14 +22,17 @@ Three layers, one direction of dependency (`app > adapters > domain`):
   enforced by import-linter (`.importlinter`).
 - **`src/adapters/`** — concrete implementations of the domain's ports: LLM
   providers (`openai`, `fake`), the in-memory checkpointer, the observability
-  adapters (`langfuse`, `noop`), the HTTP surface (schemas, guards, rate
-  limiter, controllers), and `chat/` — the concrete chat wiring (`build_chat_graph`
-  and the `AgentService` wrapper) built on top of `AgentEngine` as a worked
-  example other adapters can mirror.
-- **`src/app/`** — the single composition root. `AppPlugin` reads settings,
-  runs startup guards, builds every adapter, compiles the graph once, constructs
-  the singleton service, and wires everything into Litestar. Nothing else
-  constructs adapters or reads the environment.
+  adapters (`langfuse`, `noop`), cross-cutting HTTP concerns in `http/`
+  (guards, dependency factories, rate limiting), and one vertical slice per
+  agent — `chat/` (schemas, graph, service, controller) and `summarize/`,
+  built on top of `AgentEngine` as worked examples other agents can mirror.
+- **`src/app/`** — the single composition root. `app/agents.py` declares the
+  `AGENTS` registry (one `AgentDefinition` per agent) and per-agent
+  `RATE_LIMITS` overrides; `app/providers.py` resolves each agent's LLM
+  provider; `AppPlugin` reads settings, runs startup guards, and loops over
+  `AGENTS` to build every adapter, compile each graph once, construct each
+  singleton service, and wire routes/guards/dependencies into Litestar.
+  Nothing else constructs adapters or reads the environment.
 
 The one clever seam: observability metadata (and the Langfuse callback object)
 travels through the domain as an opaque `TraceHandle`, so the graph can be traced
@@ -48,8 +51,8 @@ without the domain ever importing Langfuse.
 ├── .github/workflows/ci.yml
 ├── src/
 │   ├── domain/              # framework-free core
-│   ├── adapters/            # llm/, checkpoint/, tracing/, http/
-│   └── app/                 # composition root: config.py, plugin.py, asgi.py
+│   ├── adapters/            # llm/, checkpoint/, tracing/, http/, chat/, summarize/
+│   └── app/                 # composition root: config.py, agents.py, providers.py, plugin.py, asgi.py
 └── tests/
     ├── domain/               # zero web server, zero Docker
     ├── adapters/
@@ -144,6 +147,17 @@ curl -X POST http://127.0.0.1:8000/chat \
 
 The response carries `session_id`, `reply`, and `trace_id`.
 
+The boilerplate also ships a second, non-conversational agent at `/summarize`:
+
+```bash
+curl -X POST http://127.0.0.1:8000/summarize \
+  -H "Content-Type: application/json" \
+  -H "X-API-Key: local-dev-api-key-change-me" \
+  -d '{"document": "A long document to summarize..."}'
+```
+
+The response carries `document_id`, `summary`, and `trace_id`.
+
 ## Configuration
 
 Every variable below has a working local-dev default in `.env.example` — you
@@ -153,14 +167,13 @@ don't need to change anything to run the quickstart above.
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `AUTH_ENABLED` | `true` | Requires `X-API-Key` on `/chat` when true. Refuses to start if true with no `API_KEY` set. |
+| `AUTH_ENABLED` | `true` | Requires `X-API-Key` on every agent endpoint when true. Refuses to start if true with no `API_KEY` set. |
 | `API_KEY` | — | The shared key clients must send. |
-| `LLM_PROVIDER` | `openai` | Selects the adapter in `src/adapters/llm/`. |
-| `LLM_MODEL` | `gpt-4o-mini` | Passed to `init_chat_model`. |
+| `LLM_MODEL` | `gpt-4o-mini` | Global fallback model, used by any agent whose `AgentDefinition.model` is unset. Provider selection is per agent — see [Swapping the LLM provider](#swapping-the-llm-provider). |
 | `OPENAI_API_KEY` | — | Required unless `USE_FAKE_LLM=true`. |
-| `USE_FAKE_LLM` | `false` | Runs the deterministic offline provider — no credentials, no network. |
-| `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` / `LANGFUSE_BASE_URL` | — | Tracing client config. Missing/unreachable → falls back to a no-op tracer, chat keeps working. |
-| `RATE_LIMIT_MAX_REQUESTS` / `RATE_LIMIT_WINDOW_SECONDS` | `30` / `60` | In-memory, per-client-IP sliding window on `/chat` only. See [Security posture](#security-posture) for its limits. |
+| `USE_FAKE_LLM` | `false` | Runs the deterministic offline provider for every agent — no credentials, no network. |
+| `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` / `LANGFUSE_BASE_URL` | — | Tracing client config. Missing/unreachable → falls back to a no-op tracer, every agent keeps working. |
+| `RATE_LIMIT_MAX_REQUESTS` / `RATE_LIMIT_WINDOW_SECONDS` | `30` / `60` | In-memory, per-client-IP sliding window, the default for any agent with no entry in `RATE_LIMITS` (`src/app/agents.py`) — currently only `/chat` uses the default; `/summarize` overrides it to a tighter limit. See [Security posture](#security-posture) for the limiter's limits. |
 | `WORKERS` | `1` | Refuses to start with `>1` unless the checkpointer is persistent (the shipped one isn't). |
 | `HOST` / `PORT` | `127.0.0.1` / `8000` | Where the app itself listens. |
 
@@ -182,9 +195,13 @@ an empty string.
 
 Providers implement `LLMProviderPort` (see `src/domain/ports.py`) and live in
 `src/adapters/llm/`. To add one, write a class with `get_model()` returning a
-`BaseChatModel`, then select it in the composition root
-(`src/app/plugin.py`). Set `USE_FAKE_LLM=true` to run the deterministic
-offline provider with no credentials.
+`BaseChatModel`, then register a factory for it under a new key in `PROVIDERS`
+(`src/app/providers.py`). Each agent then selects its provider independently
+via the `provider` field on its `AgentDefinition` (`src/app/agents.py`) — an
+agent declaring a `provider` key not present in `PROVIDERS` fails startup
+closed with a clear error naming the agent, the bad key, and the known keys.
+Set `USE_FAKE_LLM=true` to run the deterministic offline provider for every
+agent, with no credentials.
 
 ## Building a non-chat agent
 
@@ -206,7 +223,8 @@ pick your layer:
 - **Q4 — Do you need per-call trace metadata (doc id, tenant)?** **Yes →** pass
   `metadata={...}` to `engine.run` — it merges into the trace; reserved
   `langfuse_*` keys are protected and sensitive-looking keys are redacted.
-  Per-engine tags go in the `AgentEngine(tags=...)` constructor.
+  Per-engine tags go in the `AgentEngine.for_agent(tags=...)` classmethod —
+  it is the only supported construction path outside `domain/engine.py`.
 
 | | **AgentService** (chat) | **AgentEngine** (generic) |
 |---|---|---|
@@ -218,8 +236,9 @@ pick your layer:
 | `trace_id` under noop | `""` | `""` |
 
 The chat adapter (`src/adapters/chat/`) is the reference wiring. A non-chat
-agent — say, a document summarizer — wraps `AgentEngine` the same way
-(illustrative, not a shipped/importable module):
+agent — say, a document summarizer — wraps `AgentEngine` the same way. The
+boilerplate ships exactly this as `src/adapters/summarize/` (`POST
+/summarize`), registered in `AGENTS` (`src/app/agents.py`) alongside chat:
 
 ```python
 from typing import TypedDict
@@ -277,7 +296,7 @@ Five findings are flagged **must-fix before anything beyond local dev**:
 
 | Finding | Gap | Where |
 |---|---|---|
-| Cross-session IDOR | A client-supplied `session_id` has no ownership check — any holder of the shared API key can read or continue anyone else's conversation. | `src/adapters/http/controllers.py`, `src/domain/service.py` |
+| Cross-session IDOR | A client-supplied `session_id` has no ownership check — any holder of the shared API key can read or continue anyone else's conversation. | `src/adapters/chat/controller.py`, `src/adapters/chat/service.py` |
 | Placeholder secrets | `compose.yaml` ships fixed dev secrets (including an all-zeros Langfuse `ENCRYPTION_KEY`) with silent fallback, and no TLS anywhere. | `compose.yaml` |
 | Rate limiter is weak | Per-process, per-IP only, unbounded memory growth, and every allowed request is a billed LLM call — a distributed source set defeats it and inflates your bill. | `src/adapters/http/rate_limit.py` |
 | `langfuse-web` publicly bound | Published on `0.0.0.0:3000` by default; combined with placeholder admin creds, anyone who can reach the port can log in. | `compose.yaml` |

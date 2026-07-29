@@ -19,7 +19,6 @@ class Settings(BaseSettings):
     auth_enabled: bool = True
     api_key: str | None = None
 
-    llm_provider: str = "openai"
     llm_model: str = "gpt-4o-mini"
     openai_api_key: str | None = None
     use_fake_llm: bool = False
