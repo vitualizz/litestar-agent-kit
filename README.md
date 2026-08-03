@@ -220,12 +220,17 @@ don't need to change anything to run the quickstart above.
 
 **Application** (`src/app/config.py`, read from `.env`):
 
+Two of these are keys pointing in opposite directions, and the names invite
+mixing them up: `API_KEY` guards the door *into* this service and is a value you
+make up, while `OPENAI_API_KEY` opens the door *out* to the provider and comes
+from OpenAI. Neither can stand in for the other.
+
 | Variable | Default | Purpose |
 |---|---|---|
-| `AUTH_ENABLED` | `true` | Requires `X-API-Key` on every agent endpoint when true. Refuses to start if true with no `API_KEY` set. |
-| `API_KEY` | — | The shared key clients must send. |
+| `AUTH_ENABLED` | `true` | Requires `X-API-Key` on every agent endpoint when true. Refuses to start if true with no `API_KEY` set — a door that does not close is worse than no door, so it fails loudly instead. Set `false` for an unauthenticated local run. |
+| `API_KEY` | — | **Inbound.** The shared key *your* callers send in `X-API-Key`. You invent this value; it is unrelated to `OPENAI_API_KEY`. |
 | `LLM_MODEL` | `gpt-4o-mini` | Global fallback model, used by any agent whose `AgentDefinition.model` is unset. |
-| `OPENAI_API_KEY` | — | Required unless `USE_FAKE_LLM=true`; the app refuses to start without it. |
+| `OPENAI_API_KEY` | — | **Outbound.** The key OpenAI issues you, used to call the provider — billed to your account. Required unless `USE_FAKE_LLM=true`; the app refuses to start without it. |
 | `USE_FAKE_LLM` | `false` | Runs the deterministic offline fake adapter for every agent — no credentials, no network. |
 | `SESSION_MAX_ENTRIES` | `1000` | Cap on the conversational agent's in-memory session store; the oldest session is evicted when a new one would exceed it. |
 | `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` / `LANGFUSE_BASE_URL` | — | Tracing client config. Missing/unreachable → falls back to a no-op tracer, every agent keeps working. |
