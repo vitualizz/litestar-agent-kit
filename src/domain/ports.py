@@ -71,14 +71,6 @@ class SessionStateCapability(Protocol):
     session_state_is_shared: bool
 
 
-class StreamingAgentPort(Protocol):
-    """Name-only seam reserved for streaming engines.
-
-    Declared now so a future streaming adapter has an agreed name to grow into;
-    it deliberately carries no methods yet.
-    """
-
-
 @dataclass(frozen=True)
 class AgentWiring:
     """Everything a port builder needs, flattened to stdlib values.
