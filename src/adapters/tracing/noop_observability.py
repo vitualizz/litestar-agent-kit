@@ -1,11 +1,13 @@
 """No-op observability adapter — the fail-open default.
 
 Used whenever Langfuse is not configured. It satisfies the observability port
-while doing nothing, so the chat path works unchanged with tracing simply
-absent. Trace ids are `None`, which the service surfaces as an empty string.
+while doing nothing, so every agent works unchanged with tracing simply absent.
+`trace_id_for` returning `None` here is the ONLY sanctioned empty-trace-id path
+in the system; services surface it as an empty string.
 """
 
 from collections.abc import Mapping, Sequence
+from contextlib import AbstractContextManager, nullcontext
 from typing import Any
 
 from domain.models import TraceHandle
@@ -31,8 +33,8 @@ class NoopObservability:
             raw=None,
         )
 
-    def config_for(self, handle: TraceHandle) -> dict[str, Any]:
-        return {}
+    def span(self, handle: TraceHandle) -> AbstractContextManager[TraceHandle]:
+        return nullcontext(handle)
 
     def trace_id_for(self, handle: TraceHandle) -> str | None:
         return None
