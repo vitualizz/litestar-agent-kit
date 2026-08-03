@@ -15,15 +15,15 @@ from typing import Any, NamedTuple
 from litestar import Controller
 from litestar.exceptions import ImproperlyConfiguredException
 
-from adapters.agents.conversational.agno_agent import build_conversational_port
-from adapters.agents.fake.canned_outputs import FAKE_CHAT_OUTPUT, FAKE_SUMMARIZE_OUTPUT
-from adapters.agents.transactional.pydantic_ai_agent import build_transactional_port
-from adapters.chat.controller import ChatController
-from adapters.chat.service import AgentService
-from adapters.summarize.controller import SummarizeController
-from adapters.summarize.service import SummarizeService
+from api.chat import ChatController
+from api.triage import TriageController
 from app.config import Settings
-from domain.ports import AgentPort, AgentWiring
+from core_agents.chat.runner_config import build_chat_port
+from core_agents.chat.service import AgentService
+from core_agents.triage.runner_config import build_triage_port
+from core_agents.triage.service import TriageService
+from engine.ports import AgentPort, AgentWiring
+from engine.runners.fake import FAKE_CHAT_OUTPUT, FAKE_TRIAGE_OUTPUT
 
 KNOWN_ENGINES = frozenset({"transactional", "conversational"})
 
@@ -75,26 +75,26 @@ class RateLimitConfig(NamedTuple):
 # settings.rate_limit_max_requests / rate_limit_window_seconds, so
 # RATE_LIMIT_MAX_REQUESTS keeps its documented meaning for /chat.
 RATE_LIMITS: dict[str, RateLimitConfig] = {
-    "summarize": RateLimitConfig(max_requests=5, window_seconds=60.0),
+    "triage": RateLimitConfig(max_requests=5, window_seconds=60.0),
 }
 
 AGENTS: tuple[AgentDefinition, ...] = (
     AgentDefinition(
         name="chat",
         engine="conversational",
-        build_port=build_conversational_port,
+        build_port=build_chat_port,
         build_service=AgentService,
         controller=ChatController,
         fake_output=FAKE_CHAT_OUTPUT,
         tags=("chat",),
     ),
     AgentDefinition(
-        name="summarize",
+        name="triage",
         engine="transactional",
-        build_port=build_transactional_port,
-        build_service=SummarizeService,
-        controller=SummarizeController,
-        fake_output=FAKE_SUMMARIZE_OUTPUT,
-        tags=("summarize",),
+        build_port=build_triage_port,
+        build_service=TriageService,
+        controller=TriageController,
+        fake_output=FAKE_TRIAGE_OUTPUT,
+        tags=("triage",),
     ),
 )

@@ -4,11 +4,11 @@ import pytest
 from litestar import Controller
 from litestar.exceptions import ImproperlyConfiguredException
 
-from adapters.agents.conversational.agno_agent import build_conversational_port
-from adapters.agents.transactional.pydantic_ai_agent import build_transactional_port
 from app.agents import AGENTS, AgentDefinition, resolve_model
 from app.config import Settings
 from app.plugin import _guard_unique_agent_names
+from core_agents.chat.runner_config import build_chat_port
+from core_agents.triage.runner_config import build_triage_port
 
 
 class DummyController(Controller):
@@ -50,9 +50,9 @@ def test_registry_binds_each_engine_to_its_builder() -> None:
     by_name = {definition.name: definition for definition in AGENTS}
 
     assert by_name["chat"].engine == "conversational"
-    assert by_name["chat"].build_port is build_conversational_port
-    assert by_name["summarize"].engine == "transactional"
-    assert by_name["summarize"].build_port is build_transactional_port
+    assert by_name["chat"].build_port is build_chat_port
+    assert by_name["triage"].engine == "transactional"
+    assert by_name["triage"].build_port is build_triage_port
 
 
 def test_resolve_model_prefers_per_agent_model() -> None:

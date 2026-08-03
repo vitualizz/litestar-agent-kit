@@ -10,12 +10,11 @@ from collections.abc import Iterator
 import pytest
 from litestar.testing import TestClient
 
-from adapters.agents.fake.canned_outputs import FAKE_CHAT_OUTPUT
-from adapters.agents.fake.fake_agent import FakeAgentAdapter
-from adapters.chat.service import AgentService
-from adapters.tracing.noop_observability import NoopObservability
 from app.config import Settings
 from app.plugin import AppPlugin
+from core_agents.chat.service import AgentService
+from engine.runners.fake import FAKE_CHAT_OUTPUT, FakeAgentAdapter
+from engine.tracing.noop_observability import NoopObservability
 
 TEST_API_KEY = "test-secret-key"
 

@@ -28,7 +28,14 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/domain", "src/adapters", "src/app"]
+packages = [
+    "src/app",
+    "src/api",
+    "src/core_agents",
+    "src/agent_tools",
+    "src/agent_pipelines",
+    "src/engine",
+]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
@@ -43,21 +50,30 @@ src = ["src", "tests"]
 select = ["E", "F", "I", "TID", "UP", "B"]
 
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
-# Best-effort guard: the domain layer must stay framework-agnostic. This rule is
-# global in ruff, so it also flags legitimate framework usage in the adapters/app
+# Best-effort guard: the engine core must stay framework-agnostic. This rule is
+# global in ruff, so it also flags legitimate framework usage in the api/core_agents/app
 # layers via noqa. import-linter is the authoritative, path-scoped enforcement of
-# the domain-no-frameworks contract; ruff here is a best-effort secondary signal.
-"litestar".msg = "Domain layer must not import litestar; keep framework code in adapters/app."
-"langfuse".msg = "Domain layer must not import langfuse; route observability through ObservabilityPort."
-"langgraph".msg = "langgraph was removed from this project; the domain speaks AgentPort only."
-"langchain".msg = "langchain was removed from this project; the domain speaks AgentPort only."
-"langchain_core".msg = "langchain_core was removed from this project; the domain speaks AgentPort only."
-"pydantic_ai".msg = "Domain layer must not import pydantic_ai; engines live behind AgentPort in adapters/agents."
-"agno".msg = "Domain layer must not import agno; engines live behind AgentPort in adapters/agents."
+# the engine-no-frameworks contract; ruff here is a best-effort secondary signal.
+"litestar".msg = "Engine core must not import litestar; keep framework code in api/app."
+"langfuse".msg = "Engine core must not import langfuse; route observability through ObservabilityPort."
+"langgraph".msg = "langgraph was removed from this project; the engine speaks AgentPort only."
+"langchain".msg = "langchain was removed from this project; the engine speaks AgentPort only."
+"langchain_core".msg = "langchain_core was removed from this project; the engine speaks AgentPort only."
+"pydantic_ai".msg = "Engine core must not import pydantic_ai; engines live behind AgentPort in engine/runners."
+"agno".msg = "Engine core must not import agno; engines live behind AgentPort in engine/runners."
+"pydantic".msg = "Engine core must not import pydantic; output_type is injected as a keyword argument, never a core dependency."
 
 [tool.ruff.lint.per-file-ignores]
-# The banned-api rule above is only meaningful for the domain subtree; every other
-# module is allowed (and expected) to import these frameworks directly.
-"src/adapters/**" = ["TID251"]
+# The banned-api rule above is only meaningful for engine/ports.py, engine/models.py,
+# and engine/errors.py; every other module is allowed (and expected) to import
+# these frameworks directly. Granular per-subtree keys (not a blanket src/engine/**)
+# so the rule stays live for the three protected modules.
+"src/engine/runners/**" = ["TID251"]
+"src/engine/db/**" = ["TID251"]
+"src/engine/tracing/**" = ["TID251"]
+"src/api/**" = ["TID251"]
+"src/core_agents/**" = ["TID251"]
+"src/agent_tools/**" = ["TID251"]
+"src/agent_pipelines/**" = ["TID251"]
 "src/app/**" = ["TID251"]
 "tests/**" = ["TID251"]
