@@ -5,7 +5,7 @@
 # This is the DEV base file. For anything beyond a local machine, layer
 # `compose.prod.yaml` on top (`docker compose -f compose.yaml -f compose.prod.yaml up -d`)
 # — that file is a documented skeleton, not a ready-to-deploy config; see its header.
-name: litestar-langgraph-langfuse-boilerplate
+name: litestar-agent-kit
 
 x-service-defaults: &defaults
   restart: unless-stopped

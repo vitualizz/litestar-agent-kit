@@ -19,7 +19,6 @@ class Settings(BaseSettings):
     auth_enabled: bool = True
     api_key: str | None = None
 
-    llm_provider: str = "openai"
     llm_model: str = "gpt-4o-mini"
     openai_api_key: str | None = None
     use_fake_llm: bool = False
@@ -27,6 +26,8 @@ class Settings(BaseSettings):
     langfuse_public_key: str | None = None
     langfuse_secret_key: str | None = None
     langfuse_base_url: str | None = None
+
+    session_max_entries: int = 1000
 
     rate_limit_max_requests: int = 30
     rate_limit_window_seconds: float = 60.0

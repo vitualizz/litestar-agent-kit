@@ -1,22 +1,46 @@
 [importlinter]
 root_packages =
-    domain
-    adapters
     app
+    api
+    core_agents
+    agent_tools
+    agent_pipelines
+    engine
 include_external_packages = True
 
 [importlinter:contract:layers]
-name = Hexagonal layering: app > adapters > domain
+name = Screaming layering: app > api > core_agents > engine
 type = layers
 layers =
     app
-    adapters
-    domain
+    api
+    core_agents
+    engine
 
-[importlinter:contract:domain-no-frameworks]
-name = Domain must not import frameworks
+[importlinter:contract:engine-internal-layers]
+name = Engine internals: runners > db/tracing > ports > models/errors
+type = layers
+containers =
+    engine
+layers =
+    runners
+    db | tracing
+    ports
+    models | errors
+
+[importlinter:contract:engine-no-frameworks]
+name = Engine core must stay framework- and pydantic-free
 type = forbidden
-source_modules = domain
+source_modules =
+    engine.ports
+    engine.models
+    engine.errors
 forbidden_modules =
     litestar
     langfuse
+    langgraph
+    langchain
+    langchain_core
+    pydantic_ai
+    agno
+    pydantic

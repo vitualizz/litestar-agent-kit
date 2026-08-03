@@ -1,10 +1,12 @@
-# Litestar + LangGraph + Langfuse Boilerplate
+# litestar-agent-kit
 
-A batteries-included starting point for a traced LLM chat service, built with a
+A batteries-included starting point for traced LLM agent services, built with a
 strict **hexagonal architecture**: [Litestar](https://litestar.dev) at the HTTP
-edge, [LangGraph](https://langchain-ai.github.io/langgraph/) for the agent, and
-[Langfuse](https://langfuse.com) for observability — each kept behind a port so
-none of them leaks into the core.
+edge, two interchangeable agent engines behind one port —
+[Pydantic AI](https://ai.pydantic.dev) for transactional (single-shot) agents
+and [Agno](https://docs.agno.com) for conversational (multi-turn) agents — and
+[Langfuse](https://langfuse.com) for observability. Each is kept behind a port
+so none of them leaks into the core.
 
 It clones and runs with two commands (`docker compose up -d`, `uv run ...`), no
 external accounts required. It is **not** production-hardened as shipped — see
@@ -12,28 +14,47 @@ external accounts required. It is **not** production-hardened as shipped — see
 
 ## Architecture
 
-Three layers, one direction of dependency (`app > adapters > domain`):
+A "screaming architecture" tree, one direction of dependency
+(`app > api > core_agents > engine`):
 
-- **`src/domain/`** — the core. Errors, models, ports (interfaces), and the
-  generic `AgentEngine` — a chat-free orchestrator that runs any compiled
-  LangGraph over a mapping-shaped state and returns a plain `AgentResult`. It
-  imports only stdlib, `langgraph`, and `langchain_core`, and holds **zero**
-  chat-specific types. It never imports Litestar or Langfuse — that rule is
-  enforced by import-linter (`.importlinter`).
-- **`src/adapters/`** — concrete implementations of the domain's ports: LLM
-  providers (`openai`, `fake`), the in-memory checkpointer, the observability
-  adapters (`langfuse`, `noop`), the HTTP surface (schemas, guards, rate
-  limiter, controllers), and `chat/` — the concrete chat wiring (`build_chat_graph`
-  and the `AgentService` wrapper) built on top of `AgentEngine` as a worked
-  example other adapters can mirror.
-- **`src/app/`** — the single composition root. `AppPlugin` reads settings,
-  runs startup guards, builds every adapter, compiles the graph once, constructs
-  the singleton service, and wires everything into Litestar. Nothing else
-  constructs adapters or reads the environment.
+- **`src/engine/`** — the core. `ports.py` (interfaces — the central one is
+  `AgentPort`, a single async seam: `run(AgentRequest) -> AgentResult` — that
+  every agent engine implements), `models.py`, and `errors.py` import **only
+  the standard library**: no web framework, no agent SDK, no tracing SDK, no
+  pydantic. That rule is enforced by import-linter (`.importlinter`) and
+  ruff's banned-imports check. `engine/runners/` holds the generic port
+  builders — `pydantic_ai.py` (transactional), `agno.py` (conversational),
+  `fake.py` (deterministic offline adapter) — plus `credentials.py`;
+  `engine/db/` holds the bounded in-memory session store; `engine/tracing/`
+  holds the observability adapters (`langfuse`, `noop`). Nothing under
+  `engine` ever imports a concrete agent's schema — `build_pydantic_ai_port`
+  takes `output_type` and `instructions` as keyword arguments instead.
+- **`src/api/`** — HTTP controllers, grouped by route, plus cross-cutting
+  concerns: `guards.py`, `rate_limit.py`, `dependencies.py`, and one module per
+  agent (`chat.py`, `triage.py`) plus a standalone `health.py` owned by no
+  agent.
+- **`src/core_agents/`** — one vertical slice per agent (`chat/`, `triage/`):
+  `schemas.py`, `service.py`, and `runner_config.py` (binds the generic engine
+  builder to this agent's own output type). No controllers live here — those
+  are in `api/`.
+- **`src/agent_tools/`, `src/agent_pipelines/`** — currently empty seams (a
+  single 0-byte `__init__.py` each), reserved for shared tool implementations
+  and multi-step agent pipelines as a fork grows past single-shot/conversational
+  agents.
+- **`src/app/`** — the single composition root. `app/agents.py` declares the
+  `AGENTS` registry (one `AgentDefinition` per agent: its engine, port
+  builder, service, controller, and canned fake output) plus per-agent
+  `RATE_LIMITS` overrides; `AppPlugin` reads settings, runs startup guards,
+  builds each agent's port (or the fake), constructs each singleton service,
+  and wires routes/guards/dependencies into Litestar, deduping controller
+  registration by identity so a route module can serve more than one agent.
+  Nothing else constructs engines or reads the environment.
 
-The one clever seam: observability metadata (and the Langfuse callback object)
-travels through the domain as an opaque `TraceHandle`, so the graph can be traced
-without the domain ever importing Langfuse.
+The one clever seam: tracing. The observability adapter opens one
+OpenTelemetry span per agent run (`ObservabilityPort.span`), carrying
+Langfuse's trace attributes; both engines are OpenTelemetry-instrumented, so
+their internal spans nest under that root automatically. The engine core only
+ever sees an opaque `TraceHandle`.
 
 ## Project layout
 
@@ -42,18 +63,22 @@ without the domain ever importing Langfuse.
 ├── compose.yaml            # Langfuse infra only (dev defaults) — see "Running Langfuse"
 ├── compose.prod.yaml       # skeleton overlay — see "Beyond local dev"
 ├── .env.example            # copy to .env; every value is a safe local placeholder
-├── .importlinter           # hexagonal layering + domain-purity contracts
+├── .importlinter           # screaming layering + engine-purity contracts
 ├── justfile                # uv run / docker compose / check task recipes
 ├── pyproject.toml          # pinned deps, ruff config, pytest config
 ├── .github/workflows/ci.yml
 ├── src/
-│   ├── domain/              # framework-free core
-│   ├── adapters/            # llm/, checkpoint/, tracing/, http/
-│   └── app/                 # composition root: config.py, plugin.py, asgi.py
+│   ├── engine/               # stdlib-only core (ports, models, errors) + runners/, db/, tracing/
+│   ├── api/                  # HTTP controllers: chat.py, triage.py, health.py, guards, rate limiting
+│   ├── core_agents/          # one slice per agent: chat/, triage/ (schemas, service, runner_config)
+│   ├── agent_tools/          # empty seam — shared tool implementations, when a fork needs them
+│   ├── agent_pipelines/      # empty seam — multi-step agent pipelines, when a fork needs them
+│   └── app/                  # composition root: config.py, agents.py, plugin.py, asgi.py
 └── tests/
-    ├── domain/               # zero web server, zero Docker
-    ├── adapters/
-    └── http/                 # Litestar TestClient, fake LLM + noop tracer
+    ├── engine/                # port contract suites, offline engine stubs
+    ├── api/                   # Litestar TestClient, fake agent + noop tracer
+    ├── core_agents/           # per-agent service unit tests
+    └── app/                   # registry + startup guard tests
 ```
 
 ## Prerequisites
@@ -105,12 +130,10 @@ git commit -m "Initial commit from litestar-agent-kit"
   containers/networks/volumes. If you keep more than one project cloned from
   this template running locally at once, give each a distinct name or they'll
   collide.
-- **Decide what happens to `src/adapters/chat/`.** It's the worked example,
-  not a required dependency — keep it if you're building a chat agent, or
-  replace it with your own adapter following the same pattern (see
-  [Building a non-chat agent](#building-a-non-chat-agent)).
-- **Reset `CHANGELOG.md`.** It currently documents *this template's* breaking
-  changes, not your project's history — clear it out and start your own.
+- **Decide what happens to `src/core_agents/chat/`.** It's the worked example,
+  not a required dependency — keep it if you're building a conversational
+  agent, or replace it with your own slice following the same pattern (see
+  [Adding an agent](#adding-an-agent)).
 - **Read [Security posture](#security-posture) before this leaves your
   laptop.** Nothing in this template is hardened for real traffic by default.
 
@@ -144,6 +167,18 @@ curl -X POST http://127.0.0.1:8000/chat \
 
 The response carries `session_id`, `reply`, and `trace_id`.
 
+The kit also ships a second, transactional agent at `/triage`:
+
+```bash
+curl -X POST http://127.0.0.1:8000/triage \
+  -H "Content-Type: application/json" \
+  -H "X-API-Key: local-dev-api-key-change-me" \
+  -d '{"ticket": "The app crashes every time I try to log in."}'
+```
+
+The response carries `ticket_id`, `category`, `severity`, `summary`, and
+`trace_id`.
+
 ## Configuration
 
 Every variable below has a working local-dev default in `.env.example` — you
@@ -153,15 +188,15 @@ don't need to change anything to run the quickstart above.
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `AUTH_ENABLED` | `true` | Requires `X-API-Key` on `/chat` when true. Refuses to start if true with no `API_KEY` set. |
+| `AUTH_ENABLED` | `true` | Requires `X-API-Key` on every agent endpoint when true. Refuses to start if true with no `API_KEY` set. |
 | `API_KEY` | — | The shared key clients must send. |
-| `LLM_PROVIDER` | `openai` | Selects the adapter in `src/adapters/llm/`. |
-| `LLM_MODEL` | `gpt-4o-mini` | Passed to `init_chat_model`. |
-| `OPENAI_API_KEY` | — | Required unless `USE_FAKE_LLM=true`. |
-| `USE_FAKE_LLM` | `false` | Runs the deterministic offline provider — no credentials, no network. |
-| `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` / `LANGFUSE_BASE_URL` | — | Tracing client config. Missing/unreachable → falls back to a no-op tracer, chat keeps working. |
-| `RATE_LIMIT_MAX_REQUESTS` / `RATE_LIMIT_WINDOW_SECONDS` | `30` / `60` | In-memory, per-client-IP sliding window on `/chat` only. See [Security posture](#security-posture) for its limits. |
-| `WORKERS` | `1` | Refuses to start with `>1` unless the checkpointer is persistent (the shipped one isn't). |
+| `LLM_MODEL` | `gpt-4o-mini` | Global fallback model, used by any agent whose `AgentDefinition.model` is unset. |
+| `OPENAI_API_KEY` | — | Required unless `USE_FAKE_LLM=true`; the app refuses to start without it. |
+| `USE_FAKE_LLM` | `false` | Runs the deterministic offline fake adapter for every agent — no credentials, no network. |
+| `SESSION_MAX_ENTRIES` | `1000` | Cap on the conversational agent's in-memory session store; the oldest session is evicted when a new one would exceed it. |
+| `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` / `LANGFUSE_BASE_URL` | — | Tracing client config. Missing/unreachable → falls back to a no-op tracer, every agent keeps working. |
+| `RATE_LIMIT_MAX_REQUESTS` / `RATE_LIMIT_WINDOW_SECONDS` | `30` / `60` | In-memory, per-client-IP sliding window, the default for any agent with no entry in `RATE_LIMITS` (`src/app/agents.py`) — currently only `/chat` uses the default; `/triage` overrides it to a tighter limit. See [Security posture](#security-posture) for the limiter's limits. |
+| `WORKERS` | `1` | Refuses to start with `>1` while any wired agent keeps session state in process memory (the shipped conversational agent does). |
 | `HOST` / `PORT` | `127.0.0.1` / `8000` | Where the app itself listens. |
 
 **Langfuse infrastructure** (`compose.yaml`, read from `.env`): database/cache/object-storage
@@ -174,87 +209,59 @@ defaults are in `.env.example`.
 
 Open <http://localhost:3000> and sign in with the placeholder credentials from
 `.env.example` (`LANGFUSE_INIT_USER_EMAIL` / `LANGFUSE_INIT_USER_PASSWORD`). Your
-chat calls appear under the bootstrapped project. If Langfuse is not configured,
-the app falls back to a no-op tracer and chat keeps working — `trace_id` is then
-an empty string.
+agent calls appear under the bootstrapped project, one trace per run with the
+engine's own model/tool spans nested inside. If Langfuse is not configured, the
+app falls back to a no-op tracer and every agent keeps working — `trace_id` is
+then an empty string. When Langfuse IS configured, a trace id is assigned the
+moment the run's span opens, so it is never silently empty.
 
-## Swapping the LLM provider
+## Picking an engine
 
-Providers implement `LLMProviderPort` (see `src/domain/ports.py`) and live in
-`src/adapters/llm/`. To add one, write a class with `get_model()` returning a
-`BaseChatModel`, then select it in the composition root
-(`src/app/plugin.py`). Set `USE_FAKE_LLM=true` to run the deterministic
-offline provider with no credentials.
+Every agent declares its engine in the `AGENTS` registry (`src/app/agents.py`):
 
-## Building a non-chat agent
-
-The core is generic: `AgentService` is just the chat-shaped wrapper the
-boilerplate ships. Underneath sits `AgentEngine` (`src/domain/engine.py`), which
-runs *any* compiled LangGraph over a mapping-shaped state and returns an
-`AgentResult` (`context_id`, `output`, `trace_id`). Use this decision tree to
-pick your layer:
-
-- **Q1 — Is your agent a conversational chatbot (message in, reply out, turn
-  history)?** **Yes →** use `AgentService` (the chat wrapper) as-is. **No →** Q2.
-- **Q2 — Is your input structured, non-chat data (documents, records, tool
-  params)?** **Yes →** use `AgentEngine` directly with `input={...}` shaped to
-  your graph's state.
-- **Q3 — Do you need conversation-shaped state (accumulating messages, thread
-  persistence)?** **Yes →** run `AgentEngine` with a `context_id` as the thread
-  key and `add_messages` in your state; wire a checkpointer. **No →** run
-  single-shot with no checkpointer.
-- **Q4 — Do you need per-call trace metadata (doc id, tenant)?** **Yes →** pass
-  `metadata={...}` to `engine.run` — it merges into the trace; reserved
-  `langfuse_*` keys are protected and sensitive-looking keys are redacted.
-  Per-engine tags go in the `AgentEngine(tags=...)` constructor.
-
-| | **AgentService** (chat) | **AgentEngine** (generic) |
+| | **transactional** (Pydantic AI) | **conversational** (Agno) |
 |---|---|---|
-| Input | `message: str` | raw graph state `dict` |
-| Output | `reply: str` via `_extract_reply` | raw graph state `dict` (`result.output`) |
-| Tags | fixed `"chat"` | your `tags=(...)` |
-| Persistence | thread by `session_id`/`context_id` | your `context_id` + your checkpointer |
-| Errors | chat reply extraction on top | `DomainError` passthrough |
-| `trace_id` under noop | `""` | `""` |
+| Shape | one input → one structured output | message in, reply out, turn history |
+| State | none | per-session, in a bounded in-memory store |
+| Output contract | a Pydantic model; its field names are the `output` keys | `{"reply": str}` |
+| Generic engine builder | `build_pydantic_ai_port(wiring, *, output_type, instructions)` (`engine/runners/pydantic_ai.py`) | `build_agno_port(wiring)` (`engine/runners/agno.py`) |
+| Per-agent wrapper | `build_triage_port` (`core_agents/triage/runner_config.py`) | `build_chat_port` (`core_agents/chat/runner_config.py`) |
+| Worked example | `/triage` | `/chat` |
 
-The chat adapter (`src/adapters/chat/`) is the reference wiring. A non-chat
-agent — say, a document summarizer — wraps `AgentEngine` the same way
-(illustrative, not a shipped/importable module):
+Ask one question: **does the agent need to remember previous turns?** No →
+transactional. Yes → conversational. Both run behind the same `AgentPort`, so
+services, controllers, tracing, rate limiting, and tests treat them
+identically. `USE_FAKE_LLM=true` swaps EVERY agent for the fake adapter, which
+returns the canned output declared on its `AgentDefinition` — offline, no
+credentials, same trace lifecycle.
 
-```python
-from typing import TypedDict
+Note the generic engine builder never imports a concrete agent's output
+schema: `output_type` and `instructions` are keyword arguments supplied by the
+agent's own `runner_config.py`. This keeps `engine -> core_agents` an illegal
+direction — the dependency only ever runs `core_agents -> engine`.
 
-from langgraph.graph import END, START, StateGraph
-from langgraph.graph.state import CompiledStateGraph
+## Adding an agent
 
-from domain.engine import AgentEngine
+The chat and triage slices (`src/core_agents/chat/`, `src/core_agents/triage/`)
+are the reference wiring. A new agent is:
 
+1. **A slice** under `src/core_agents/<name>/` — `schemas.py` (msgspec
+   request/response structs, plus a Pydantic output model for a transactional
+   agent), `service.py` (a thin service that builds an `AgentRequest` and
+   extracts its keys from `result.output`), and `runner_config.py` (a
+   `build_<name>_port(wiring)` that closes over the agent's own output type
+   and instructions, calling the generic engine builder).
+2. **A controller** under `src/api/<name>.py` — no controllers live in
+   `core_agents/`.
+3. **A registry entry** — one `AgentDefinition` in `src/app/agents.py` with
+   `name`, `engine` (`"transactional"` or `"conversational"`), `build_port`
+   (pointing at your `core_agents/<name>/runner_config.py` wrapper, never at
+   an `engine/runners/` builder directly), `build_service`, `controller`, and
+   a `fake_output` mapping for offline runs. Unknown engines, duplicate
+   names, and names containing `:` fail startup closed.
 
-class SummarizeState(TypedDict):
-    document: str
-    summary: str
-
-
-def build_summarize_graph(model, checkpointer) -> CompiledStateGraph:
-    def summarize(state: SummarizeState) -> dict:
-        result = model.invoke(f"Summarize:\n\n{state['document']}")
-        return {"summary": result.content}
-
-    builder = StateGraph(SummarizeState)
-    builder.add_node("summarize", summarize)
-    builder.add_edge(START, "summarize")
-    builder.add_edge("summarize", END)
-    return builder.compile(checkpointer=checkpointer)
-
-
-async def summarize_document(engine: AgentEngine, doc_id: str, text: str) -> str:
-    result = await engine.run(
-        input={"document": text},
-        context_id=doc_id,
-        metadata={"doc_id": doc_id, "kind": "summary"},
-    )
-    return result.output["summary"]
-```
+The composition root wires everything else identically for every entry: port
+construction (or the fake), rate limiter, routes, and shutdown flush.
 
 ## Running tests and checks
 
@@ -263,13 +270,16 @@ just check   # import-linter + ruff + pytest
 just test    # pytest only
 ```
 
-The test suite runs entirely on the fake provider and no-op tracer — **no web
-server, no Docker, no credentials**. CI (`.github/workflows/ci.yml`) runs the
-same gates and never starts the Langfuse stack.
+The test suite runs entirely on deterministic in-process stubs — **no web
+server, no Docker, no credentials, no network**. A single contract suite
+(`tests/engine/runners/test_agent_port_contract.py`) runs the SAME assertions
+over all three port implementations, so the engines cannot drift apart. CI
+(`.github/workflows/ci.yml`) runs the same gates and never starts the Langfuse
+stack.
 
 ## Security posture
 
-This boilerplate went through a full STRIDE + OWASP Top 10 review. Read it as:
+This kit went through a full STRIDE + OWASP Top 10 review. Read it as:
 **safe to clone and run locally as-is; not safe to expose or fork into a real
 product without closing the gaps below.**
 
@@ -277,11 +287,11 @@ Five findings are flagged **must-fix before anything beyond local dev**:
 
 | Finding | Gap | Where |
 |---|---|---|
-| Cross-session IDOR | A client-supplied `session_id` has no ownership check — any holder of the shared API key can read or continue anyone else's conversation. | `src/adapters/http/controllers.py`, `src/domain/service.py` |
+| Cross-session IDOR | A client-supplied `session_id` has no ownership check — any holder of the shared API key can read or continue anyone else's conversation. | `src/api/chat.py`, `src/core_agents/chat/service.py` |
 | Placeholder secrets | `compose.yaml` ships fixed dev secrets (including an all-zeros Langfuse `ENCRYPTION_KEY`) with silent fallback, and no TLS anywhere. | `compose.yaml` |
-| Rate limiter is weak | Per-process, per-IP only, unbounded memory growth, and every allowed request is a billed LLM call — a distributed source set defeats it and inflates your bill. | `src/adapters/http/rate_limit.py` |
+| Rate limiter is weak | Per-process, per-IP only, unbounded memory growth, and every allowed request is a billed LLM call — a distributed source set defeats it and inflates your bill. | `src/api/rate_limit.py` |
 | `langfuse-web` publicly bound | Published on `0.0.0.0:3000` by default; combined with placeholder admin creds, anyone who can reach the port can log in. | `compose.yaml` |
-| Single shared API key | The entire auth model is one static key: no per-caller identity, no rotation, no revocation. | `src/adapters/http/guards.py`, `src/app/config.py` |
+| Single shared API key | The entire auth model is one static key: no per-caller identity, no rotation, no revocation. | `src/api/guards.py`, `src/app/config.py` |
 
 `compose.prod.yaml` (see below) closes part of the secrets gap. The rest — rate
 limiting design, per-caller auth, TLS — are architectural changes, not config
