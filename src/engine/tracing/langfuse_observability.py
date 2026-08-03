@@ -13,7 +13,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from typing import Any
 
-from langfuse import get_client
+from langfuse import Langfuse, get_client
 
 # Private-module import, pinned by `langfuse>=3,<4`: these are the attribute
 # names the Langfuse backend maps to session/user/tags/metadata, and importing
@@ -48,13 +48,15 @@ class LangfuseObservability:
         base_url: str,
         tracer_provider: TracerProvider | None = None,
     ) -> None:
-        # First call to get_client seeds the SDK singleton with these credentials
-        # AND installs Langfuse's global tracer provider (see
-        # langfuse/_client/resource_manager.py) — which is why the composition
-        # root must construct this adapter before any engine resolves the global
-        # provider. `tracer_provider` exists so tests can inject an in-memory
-        # provider instead of relying on that global install.
-        self._client = get_client(public_key=public_key, secret_key=secret_key, host=base_url)
+        # Credentials are only accepted by the constructor — `get_client` takes
+        # nothing but an optional public_key and returns whatever singleton has
+        # already been seeded. Constructing here seeds that singleton AND installs
+        # Langfuse's global tracer provider (see
+        # langfuse/_client/resource_manager.py), which is why the composition root
+        # must build this adapter before any engine resolves the global provider.
+        # `tracer_provider` exists so tests can inject an in-memory provider
+        # instead of relying on that global install.
+        self._client = Langfuse(public_key=public_key, secret_key=secret_key, host=base_url)
         self._tracer_provider = tracer_provider
 
     def start_trace(
