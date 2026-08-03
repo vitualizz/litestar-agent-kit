@@ -1,8 +1,13 @@
 # Task runner recipes. Run `just <recipe>`.
 
-# Start the app locally (the Python app is NOT containerized).
+# Start the app locally on the host (the default way to run it).
 run:
     uv run litestar --app app.asgi:app run --host 127.0.0.1 --port 8000
+
+# Alternative: run the app in a container next to Langfuse, re-syncing src/ on
+# every edit. Opt-in via the `app` profile; foreground, Ctrl-C to stop.
+app-watch:
+    docker compose --profile app watch
 
 # Bring the Langfuse infrastructure stack up in the background.
 langfuse-up:

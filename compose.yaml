@@ -1,5 +1,7 @@
-# Langfuse infrastructure ONLY. The Python application is NOT containerized here —
-# run it with `uv run` / `just run` on the host. Every secret in this file is a
+# Langfuse infrastructure, plus an OPT-IN containerized app. By default this file
+# brings up Langfuse only and the Python application runs on the host with
+# `uv run` / `just run`; `--profile app` (see the `app` service) additionally runs
+# the app in a container with live source sync. Every secret in this file is a
 # LOCAL-DEV-ONLY placeholder sourced from `.env`; never reuse these anywhere real.
 #
 # This is the DEV base file. For anything beyond a local machine, layer
@@ -29,6 +31,68 @@ volumes:
   langfuse_redis_data:
 
 services:
+  # OPT-IN: gated behind the `app` profile, so a plain `docker compose up -d`
+  # still starts Langfuse only and the host `uv run` path keeps working
+  # untouched. Start it with `docker compose --profile app watch` (or
+  # `just app-watch`). No `<<: *defaults` on purpose — an always-restarting
+  # container fights Watch's own restart cycle when the app fails to boot.
+  app:
+    profiles: ["app"]
+    build: .
+    # Dropping `<<: *defaults` also drops its log cap, which is not optional
+    # here: an app that crash-loops under Watch writes to the host disk forever.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    ports:
+      # Loopback by default, so the container matches the native path (the app's
+      # own HOST default is 127.0.0.1). A bare "8000:8000" binds 0.0.0.0, and
+      # published ports are inserted AHEAD of most host firewall rules — that
+      # would hand the whole LAN an endpoint that spends money on every call.
+      # Set APP_BIND to publish wider, deliberately; same shape as
+      # LANGFUSE_WEB_BIND below.
+      - "${APP_BIND:-127.0.0.1}:8000:8000"
+    networks:
+      # front-tier ONLY. The app talks to langfuse-web, which straddles both
+      # tiers; it has no business reaching postgres/clickhouse/redis/minio.
+      - front-tier
+    environment:
+      AUTH_ENABLED: ${AUTH_ENABLED:-true}
+      # No placeholder fallback on purpose, unlike every other value here: the
+      # app refuses to boot when AUTH_ENABLED is true and API_KEY is empty, and
+      # a default would SATISFY that check with a key published in this repo —
+      # turning a fail-closed guard into a public credential. Empty is falsy for
+      # the check, so an unset API_KEY still stops the container.
+      API_KEY: ${API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-gpt-4o-mini}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      USE_FAKE_LLM: ${USE_FAKE_LLM:-false}
+      LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-pk-lf-local-dev-public-key}
+      LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-sk-lf-local-dev-secret-key}
+      # Hardcoded, deliberately NOT `${LANGFUSE_BASE_URL:-...}`: on this network
+      # Langfuse answers at its service name, never at the `localhost:3000` a
+      # host-shaped `.env` carries. A real env var also outranks the .env file in
+      # pydantic-settings precedence, so this value wins even if .env disagrees.
+      LANGFUSE_BASE_URL: http://langfuse-web:3000
+      SESSION_MAX_ENTRIES: ${SESSION_MAX_ENTRIES:-1000}
+      RATE_LIMIT_MAX_REQUESTS: ${RATE_LIMIT_MAX_REQUESTS:-30}
+      RATE_LIMIT_WINDOW_SECONDS: ${RATE_LIMIT_WINDOW_SECONDS:-60}
+      WORKERS: ${WORKERS:-1}
+      # Also hardcoded: the app's own 127.0.0.1 default accepts nothing from
+      # outside the container. The command in the Dockerfile passes --host
+      # explicitly for the same reason; this keeps settings agreeing with it.
+      HOST: 0.0.0.0
+      PORT: "8000"
+    develop:
+      watch:
+        # sync+restart, not plain sync: nothing in the container reloads on its
+        # own (no --reload), so the process must come back to pick up an edit.
+        - action: sync+restart
+          path: ./src
+          target: /app/src
+
   langfuse-web:
     image: docker.io/langfuse/langfuse:3
     restart: unless-stopped

@@ -60,8 +60,10 @@ ever sees an opaque `TraceHandle`.
 
 ```
 .
-├── compose.yaml            # Langfuse infra only (dev defaults) — see "Running Langfuse"
+├── compose.yaml            # Langfuse infra (dev defaults) + opt-in `app` profile
 ├── compose.prod.yaml       # skeleton overlay — see "Beyond local dev"
+├── Dockerfile              # dev-only app image, used by the `app` profile
+├── .dockerignore           # keeps .env and caches out of the build context
 ├── .env.example            # copy to .env; every value is a safe local placeholder
 ├── .importlinter           # screaming layering + engine-purity contracts
 ├── justfile                # uv run / docker compose / check task recipes
@@ -84,9 +86,11 @@ ever sees an opaque `TraceHandle`.
 ## Prerequisites
 
 - [`uv`](https://docs.astral.sh/uv/) for the Python app.
-- **Docker** — for the Langfuse half **only**. The Python app itself is **NOT
-  containerized**; `compose.yaml` runs Langfuse's infrastructure and
-  nothing else.
+- **Docker** — for the Langfuse half. The Python app itself is **not
+  containerized by default**: `compose.yaml` brings up Langfuse's
+  infrastructure and nothing else, and you run the app on the host with `uv`.
+  Running it in a container is opt-in, behind Compose's `app` profile — see
+  [Quickstart](#quickstart).
 - Optionally [`just`](https://github.com/casey/just) for the task recipes.
 
 ## Using this as a template
@@ -152,9 +156,39 @@ docker compose ps
 # 4. Install the Python dependencies.
 uv sync --extra dev
 
-# 5. Run the app (NOT in Docker — it runs on the host).
+# 5. Run the app on the host (not in Docker).
 uv run litestar --app app.asgi:app run
 ```
+
+**Optional — run the app in a container instead.** If you'd rather not install
+the Python toolchain, steps 4 and 5 can be replaced by:
+
+```bash
+docker compose --profile app watch    # or: just app-watch
+```
+
+That builds the app image from `Dockerfile`, joins it to the Langfuse network
+(so tracing points at `http://langfuse-web:3000` automatically), publishes the
+same `http://127.0.0.1:8000`, and re-syncs `src/` into the container on every
+edit, restarting the process. It's an alternative, not the default: the host
+`uv run` path above stays the primary way to work in this repo, and it's the
+one CI and the quality gates assume.
+
+Two deliberate differences from a "just make it run" container:
+
+- The port is published on **loopback only**, matching the app's own
+  `127.0.0.1` default — a published Docker port is bound on every interface and
+  bypasses most host firewalls, so the default keeps a billed LLM endpoint off
+  your LAN. Set `APP_BIND` (for example `APP_BIND=0.0.0.0`) in `.env` to share
+  it on purpose.
+- **`API_KEY` has no fallback.** Unlike every other value in `compose.yaml`,
+  the app service passes `API_KEY` straight through with no placeholder, so with
+  `AUTH_ENABLED=true` and no key the container refuses to start instead of
+  serving behind a key published in this repo. `cp .env.example .env` already
+  sets one.
+
+The container also runs as an unprivileged user (uid `10001`), which is why
+Compose Watch can still write into `/app/src`.
 
 Then call the chat endpoint (the `X-API-Key` value is the `API_KEY` from `.env`):
 
@@ -204,6 +238,11 @@ credentials for the self-hosted stack, plus `LANGFUSE_INIT_*` — headless boots
 variables that auto-create an org, project, admin user, and matching API keypair
 on first `docker compose up`, so there's no manual sign-up step. Full list and
 defaults are in `.env.example`.
+
+Two of those variables are read by Compose only, never by the app, and control
+which interface a published port is bound to: `LANGFUSE_WEB_BIND` (default
+`0.0.0.0`, tighten it to `127.0.0.1` to stop publishing Langfuse off-box) and
+`APP_BIND` (default `127.0.0.1`, only used by the opt-in `app` profile).
 
 ## Viewing traces
 
@@ -304,8 +343,8 @@ blocking for local use.
 
 ## Beyond local dev
 
-`compose.yaml` is a dev-only base — placeholder secrets, no TLS, published on
-every network interface. `compose.prod.yaml` is a **skeleton** overlay that
+`compose.yaml` is a dev-only base — placeholder secrets, no TLS, and Langfuse
+published on every network interface. `compose.prod.yaml` is a **skeleton** overlay that
 turns those placeholders into required values you must set yourself, using a
 **separate** env file (never your dev `.env` — see the file's own header for why):
 
@@ -317,3 +356,12 @@ It's a starting point, not a finished production config — it does not add TLS
 termination or change the app's own auth model. Put a reverse proxy in front of
 `langfuse-web` and work through the [Security posture](#security-posture) list
 before this serves anyone but you.
+
+**Never put `COMPOSE_PROFILES` in that env file.** The dev-only `app` container
+is kept out of the production overlay by one thing: its `profiles: ["app"]`
+guard, since `compose.prod.yaml` defines no `app` service to harden. Compose
+reads `COMPOSE_PROFILES` from `--env-file` like any other variable, so a single
+`COMPOSE_PROFILES=app` line — added by a fork for convenience, inherited from a
+copied dev `.env` — silently starts the unhardened dev image with your
+production secrets. If you want the app containerized in production, add a real
+`app` service to `compose.prod.yaml` instead.
