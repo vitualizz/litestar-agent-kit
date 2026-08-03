@@ -27,6 +27,8 @@ class Settings(BaseSettings):
     langfuse_secret_key: str | None = None
     langfuse_base_url: str | None = None
 
+    session_max_entries: int = 1000
+
     rate_limit_max_requests: int = 30
     rate_limit_window_seconds: float = 60.0
 

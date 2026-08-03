@@ -2,6 +2,7 @@
 
 from litestar.testing import TestClient
 
+from adapters.agents.fake.canned_outputs import FAKE_SUMMARIZE_OUTPUT
 from adapters.http.guards import API_KEY_HEADER
 
 # Mirrors the key wired into the `client` fixture in conftest.py.
@@ -25,7 +26,7 @@ def test_valid_key_and_fake_llm_returns_summary(client: TestClient) -> None:
     assert response.status_code == HTTP_OK
     body = response.json()
     assert body["document_id"]
-    assert body["summary"]
+    assert body["summary"] == FAKE_SUMMARIZE_OUTPUT["summary"]
     assert "trace_id" in body
 
 

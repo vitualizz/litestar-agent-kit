@@ -1,10 +1,12 @@
-# Litestar + LangGraph + Langfuse Boilerplate
+# litestar-agent-kit
 
-A batteries-included starting point for a traced LLM chat service, built with a
+A batteries-included starting point for traced LLM agent services, built with a
 strict **hexagonal architecture**: [Litestar](https://litestar.dev) at the HTTP
-edge, [LangGraph](https://langchain-ai.github.io/langgraph/) for the agent, and
-[Langfuse](https://langfuse.com) for observability — each kept behind a port so
-none of them leaks into the core.
+edge, two interchangeable agent engines behind one port —
+[Pydantic AI](https://ai.pydantic.dev) for transactional (single-shot) agents
+and [Agno](https://docs.agno.com) for conversational (multi-turn) agents — and
+[Langfuse](https://langfuse.com) for observability. Each is kept behind a port
+so none of them leaks into the core.
 
 It clones and runs with two commands (`docker compose up -d`, `uv run ...`), no
 external accounts required. It is **not** production-hardened as shipped — see
@@ -14,29 +16,33 @@ external accounts required. It is **not** production-hardened as shipped — see
 
 Three layers, one direction of dependency (`app > adapters > domain`):
 
-- **`src/domain/`** — the core. Errors, models, ports (interfaces), and the
-  generic `AgentEngine` — a chat-free orchestrator that runs any compiled
-  LangGraph over a mapping-shaped state and returns a plain `AgentResult`. It
-  imports only stdlib, `langgraph`, and `langchain_core`, and holds **zero**
-  chat-specific types. It never imports Litestar or Langfuse — that rule is
-  enforced by import-linter (`.importlinter`).
-- **`src/adapters/`** — concrete implementations of the domain's ports: LLM
-  providers (`openai`, `fake`), the in-memory checkpointer, the observability
-  adapters (`langfuse`, `noop`), cross-cutting HTTP concerns in `http/`
-  (guards, dependency factories, rate limiting), and one vertical slice per
-  agent — `chat/` (schemas, graph, service, controller) and `summarize/`,
-  built on top of `AgentEngine` as worked examples other agents can mirror.
+- **`src/domain/`** — the core. Errors, models, and ports (interfaces): the
+  central one is `AgentPort`, a single async seam — `run(AgentRequest) ->
+  AgentResult` — that every agent engine implements. The domain imports
+  **only the standard library**: no web framework, no agent SDK, no tracing
+  SDK. That rule is enforced by import-linter (`.importlinter`) and ruff's
+  banned-imports check.
+- **`src/adapters/`** — concrete implementations of the domain's ports:
+  `agents/transactional/` (Pydantic AI, structured single-shot output),
+  `agents/conversational/` (Agno, multi-turn sessions in a bounded in-memory
+  store), `agents/fake/` (deterministic offline adapter), the observability
+  adapters in `tracing/` (`langfuse`, `noop`), cross-cutting HTTP concerns in
+  `http/` (guards, dependency factories, rate limiting), and one vertical
+  slice per agent — `chat/` and `summarize/` (schemas, service, controller) —
+  as worked examples other agents can mirror.
 - **`src/app/`** — the single composition root. `app/agents.py` declares the
-  `AGENTS` registry (one `AgentDefinition` per agent) and per-agent
-  `RATE_LIMITS` overrides; `app/providers.py` resolves each agent's LLM
-  provider; `AppPlugin` reads settings, runs startup guards, and loops over
-  `AGENTS` to build every adapter, compile each graph once, construct each
-  singleton service, and wire routes/guards/dependencies into Litestar.
-  Nothing else constructs adapters or reads the environment.
+  `AGENTS` registry (one `AgentDefinition` per agent: its engine, port
+  builder, service, controller, and canned fake output) plus per-agent
+  `RATE_LIMITS` overrides; `AppPlugin` reads settings, runs startup guards,
+  builds each agent's port (or the fake), constructs each singleton service,
+  and wires routes/guards/dependencies into Litestar. Nothing else constructs
+  adapters or reads the environment.
 
-The one clever seam: observability metadata (and the Langfuse callback object)
-travels through the domain as an opaque `TraceHandle`, so the graph can be traced
-without the domain ever importing Langfuse.
+The one clever seam: tracing. The observability adapter opens one
+OpenTelemetry span per agent run (`ObservabilityPort.span`), carrying
+Langfuse's trace attributes; both engines are OpenTelemetry-instrumented, so
+their internal spans nest under that root automatically. The domain only ever
+sees an opaque `TraceHandle`.
 
 ## Project layout
 
@@ -50,13 +56,13 @@ without the domain ever importing Langfuse.
 ├── pyproject.toml          # pinned deps, ruff config, pytest config
 ├── .github/workflows/ci.yml
 ├── src/
-│   ├── domain/              # framework-free core
-│   ├── adapters/            # llm/, checkpoint/, tracing/, http/, chat/, summarize/
-│   └── app/                 # composition root: config.py, agents.py, providers.py, plugin.py, asgi.py
+│   ├── domain/              # stdlib-only core: errors, models, ports
+│   ├── adapters/            # agents/, tracing/, http/, chat/, summarize/
+│   └── app/                 # composition root: config.py, agents.py, plugin.py, asgi.py
 └── tests/
-    ├── domain/               # zero web server, zero Docker
-    ├── adapters/
-    └── http/                 # Litestar TestClient, fake LLM + noop tracer
+    ├── adapters/             # port contract suites, offline engine stubs
+    ├── app/                  # registry + startup guard tests
+    └── http/                 # Litestar TestClient, fake agent + noop tracer
 ```
 
 ## Prerequisites
@@ -109,11 +115,9 @@ git commit -m "Initial commit from litestar-agent-kit"
   this template running locally at once, give each a distinct name or they'll
   collide.
 - **Decide what happens to `src/adapters/chat/`.** It's the worked example,
-  not a required dependency — keep it if you're building a chat agent, or
-  replace it with your own adapter following the same pattern (see
-  [Building a non-chat agent](#building-a-non-chat-agent)).
-- **Reset `CHANGELOG.md`.** It currently documents *this template's* breaking
-  changes, not your project's history — clear it out and start your own.
+  not a required dependency — keep it if you're building a conversational
+  agent, or replace it with your own slice following the same pattern (see
+  [Adding an agent](#adding-an-agent)).
 - **Read [Security posture](#security-posture) before this leaves your
   laptop.** Nothing in this template is hardened for real traffic by default.
 
@@ -147,7 +151,7 @@ curl -X POST http://127.0.0.1:8000/chat \
 
 The response carries `session_id`, `reply`, and `trace_id`.
 
-The boilerplate also ships a second, non-conversational agent at `/summarize`:
+The kit also ships a second, transactional agent at `/summarize`:
 
 ```bash
 curl -X POST http://127.0.0.1:8000/summarize \
@@ -169,12 +173,13 @@ don't need to change anything to run the quickstart above.
 |---|---|---|
 | `AUTH_ENABLED` | `true` | Requires `X-API-Key` on every agent endpoint when true. Refuses to start if true with no `API_KEY` set. |
 | `API_KEY` | — | The shared key clients must send. |
-| `LLM_MODEL` | `gpt-4o-mini` | Global fallback model, used by any agent whose `AgentDefinition.model` is unset. Provider selection is per agent — see [Swapping the LLM provider](#swapping-the-llm-provider). |
-| `OPENAI_API_KEY` | — | Required unless `USE_FAKE_LLM=true`. |
-| `USE_FAKE_LLM` | `false` | Runs the deterministic offline provider for every agent — no credentials, no network. |
+| `LLM_MODEL` | `gpt-4o-mini` | Global fallback model, used by any agent whose `AgentDefinition.model` is unset. |
+| `OPENAI_API_KEY` | — | Required unless `USE_FAKE_LLM=true`; the app refuses to start without it. |
+| `USE_FAKE_LLM` | `false` | Runs the deterministic offline fake adapter for every agent — no credentials, no network. |
+| `SESSION_MAX_ENTRIES` | `1000` | Cap on the conversational agent's in-memory session store; the oldest session is evicted when a new one would exceed it. |
 | `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` / `LANGFUSE_BASE_URL` | — | Tracing client config. Missing/unreachable → falls back to a no-op tracer, every agent keeps working. |
 | `RATE_LIMIT_MAX_REQUESTS` / `RATE_LIMIT_WINDOW_SECONDS` | `30` / `60` | In-memory, per-client-IP sliding window, the default for any agent with no entry in `RATE_LIMITS` (`src/app/agents.py`) — currently only `/chat` uses the default; `/summarize` overrides it to a tighter limit. See [Security posture](#security-posture) for the limiter's limits. |
-| `WORKERS` | `1` | Refuses to start with `>1` unless the checkpointer is persistent (the shipped one isn't). |
+| `WORKERS` | `1` | Refuses to start with `>1` while any wired agent keeps session state in process memory (the shipped conversational agent does). |
 | `HOST` / `PORT` | `127.0.0.1` / `8000` | Where the app itself listens. |
 
 **Langfuse infrastructure** (`compose.yaml`, read from `.env`): database/cache/object-storage
@@ -187,93 +192,50 @@ defaults are in `.env.example`.
 
 Open <http://localhost:3000> and sign in with the placeholder credentials from
 `.env.example` (`LANGFUSE_INIT_USER_EMAIL` / `LANGFUSE_INIT_USER_PASSWORD`). Your
-chat calls appear under the bootstrapped project. If Langfuse is not configured,
-the app falls back to a no-op tracer and chat keeps working — `trace_id` is then
-an empty string.
+agent calls appear under the bootstrapped project, one trace per run with the
+engine's own model/tool spans nested inside. If Langfuse is not configured, the
+app falls back to a no-op tracer and every agent keeps working — `trace_id` is
+then an empty string. When Langfuse IS configured, a trace id is assigned the
+moment the run's span opens, so it is never silently empty.
 
-## Swapping the LLM provider
+## Picking an engine
 
-Providers implement `LLMProviderPort` (see `src/domain/ports.py`) and live in
-`src/adapters/llm/`. To add one, write a class with `get_model()` returning a
-`BaseChatModel`, then register a factory for it under a new key in `PROVIDERS`
-(`src/app/providers.py`). Each agent then selects its provider independently
-via the `provider` field on its `AgentDefinition` (`src/app/agents.py`) — an
-agent declaring a `provider` key not present in `PROVIDERS` fails startup
-closed with a clear error naming the agent, the bad key, and the known keys.
-Set `USE_FAKE_LLM=true` to run the deterministic offline provider for every
-agent, with no credentials.
+Every agent declares its engine in the `AGENTS` registry (`src/app/agents.py`):
 
-## Building a non-chat agent
-
-The core is generic: `AgentService` is just the chat-shaped wrapper the
-boilerplate ships. Underneath sits `AgentEngine` (`src/domain/engine.py`), which
-runs *any* compiled LangGraph over a mapping-shaped state and returns an
-`AgentResult` (`context_id`, `output`, `trace_id`). Use this decision tree to
-pick your layer:
-
-- **Q1 — Is your agent a conversational chatbot (message in, reply out, turn
-  history)?** **Yes →** use `AgentService` (the chat wrapper) as-is. **No →** Q2.
-- **Q2 — Is your input structured, non-chat data (documents, records, tool
-  params)?** **Yes →** use `AgentEngine` directly with `input={...}` shaped to
-  your graph's state.
-- **Q3 — Do you need conversation-shaped state (accumulating messages, thread
-  persistence)?** **Yes →** run `AgentEngine` with a `context_id` as the thread
-  key and `add_messages` in your state; wire a checkpointer. **No →** run
-  single-shot with no checkpointer.
-- **Q4 — Do you need per-call trace metadata (doc id, tenant)?** **Yes →** pass
-  `metadata={...}` to `engine.run` — it merges into the trace; reserved
-  `langfuse_*` keys are protected and sensitive-looking keys are redacted.
-  Per-engine tags go in the `AgentEngine.for_agent(tags=...)` classmethod —
-  it is the only supported construction path outside `domain/engine.py`.
-
-| | **AgentService** (chat) | **AgentEngine** (generic) |
+| | **transactional** (Pydantic AI) | **conversational** (Agno) |
 |---|---|---|
-| Input | `message: str` | raw graph state `dict` |
-| Output | `reply: str` via `_extract_reply` | raw graph state `dict` (`result.output`) |
-| Tags | fixed `"chat"` | your `tags=(...)` |
-| Persistence | thread by `session_id`/`context_id` | your `context_id` + your checkpointer |
-| Errors | chat reply extraction on top | `DomainError` passthrough |
-| `trace_id` under noop | `""` | `""` |
+| Shape | one input → one structured output | message in, reply out, turn history |
+| State | none | per-session, in a bounded in-memory store |
+| Output contract | a Pydantic model; its field names are the `output` keys | `{"reply": str}` |
+| Builder | `build_transactional_port` (`adapters/agents/transactional/`) | `build_conversational_port` (`adapters/agents/conversational/`) |
+| Worked example | `/summarize` | `/chat` |
 
-The chat adapter (`src/adapters/chat/`) is the reference wiring. A non-chat
-agent — say, a document summarizer — wraps `AgentEngine` the same way. The
-boilerplate ships exactly this as `src/adapters/summarize/` (`POST
-/summarize`), registered in `AGENTS` (`src/app/agents.py`) alongside chat:
+Ask one question: **does the agent need to remember previous turns?** No →
+transactional. Yes → conversational. Both run behind the same `AgentPort`, so
+services, controllers, tracing, rate limiting, and tests treat them
+identically. `USE_FAKE_LLM=true` swaps EVERY agent for the fake adapter, which
+returns the canned output declared on its `AgentDefinition` — offline, no
+credentials, same trace lifecycle.
 
-```python
-from typing import TypedDict
+## Adding an agent
 
-from langgraph.graph import END, START, StateGraph
-from langgraph.graph.state import CompiledStateGraph
+The chat and summarize slices (`src/adapters/chat/`, `src/adapters/summarize/`)
+are the reference wiring. A new agent is:
 
-from domain.engine import AgentEngine
+1. **A slice** under `src/adapters/<name>/` — msgspec schemas, a thin service
+   that builds an `AgentRequest` and extracts its key from `result.output`,
+   and a controller.
+2. **An output or reply contract** — for a transactional agent, a Pydantic
+   model in `adapters/agents/transactional/outputs.py` (each field name
+   becomes an `output` key); conversational agents always produce `reply`.
+3. **A registry entry** — one `AgentDefinition` in `src/app/agents.py` with
+   `name`, `engine` (`"transactional"` or `"conversational"`), `build_port`,
+   `build_service`, `controller`, and a `fake_output` mapping for offline
+   runs. Unknown engines, duplicate names, and names containing `:` fail
+   startup closed.
 
-
-class SummarizeState(TypedDict):
-    document: str
-    summary: str
-
-
-def build_summarize_graph(model, checkpointer) -> CompiledStateGraph:
-    def summarize(state: SummarizeState) -> dict:
-        result = model.invoke(f"Summarize:\n\n{state['document']}")
-        return {"summary": result.content}
-
-    builder = StateGraph(SummarizeState)
-    builder.add_node("summarize", summarize)
-    builder.add_edge(START, "summarize")
-    builder.add_edge("summarize", END)
-    return builder.compile(checkpointer=checkpointer)
-
-
-async def summarize_document(engine: AgentEngine, doc_id: str, text: str) -> str:
-    result = await engine.run(
-        input={"document": text},
-        context_id=doc_id,
-        metadata={"doc_id": doc_id, "kind": "summary"},
-    )
-    return result.output["summary"]
-```
+The composition root wires everything else identically for every entry: port
+construction (or the fake), rate limiter, routes, and shutdown flush.
 
 ## Running tests and checks
 
@@ -282,13 +244,16 @@ just check   # import-linter + ruff + pytest
 just test    # pytest only
 ```
 
-The test suite runs entirely on the fake provider and no-op tracer — **no web
-server, no Docker, no credentials**. CI (`.github/workflows/ci.yml`) runs the
-same gates and never starts the Langfuse stack.
+The test suite runs entirely on deterministic in-process stubs — **no web
+server, no Docker, no credentials, no network**. A single contract suite
+(`tests/adapters/test_agent_port_contract.py`) runs the SAME assertions over
+all three port implementations, so the engines cannot drift apart. CI
+(`.github/workflows/ci.yml`) runs the same gates and never starts the Langfuse
+stack.
 
 ## Security posture
 
-This boilerplate went through a full STRIDE + OWASP Top 10 review. Read it as:
+This kit went through a full STRIDE + OWASP Top 10 review. Read it as:
 **safe to clone and run locally as-is; not safe to expose or fork into a real
 product without closing the gaps below.**
 

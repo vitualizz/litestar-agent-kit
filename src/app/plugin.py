@@ -1,10 +1,12 @@
 """The single composition root.
 
-`AppPlugin` builds every adapter, runs startup guards, compiles each agent's
-graph once, constructs its singleton service, and wires routes, guards,
-dependencies, and shutdown into Litestar. Nothing else in the codebase
-constructs adapters or reads environment configuration — all coupling is
-assembled here and nowhere else.
+`AppPlugin` builds every adapter, runs startup guards, constructs each agent's
+port and singleton service, and wires routes, guards, dependencies, and
+shutdown into Litestar. Nothing else in the codebase constructs adapters or
+reads environment configuration — all coupling is assembled here and nowhere
+else. Ordering matters: observability is constructed BEFORE any port builder
+runs, because constructing `LangfuseObservability` installs the global tracer
+provider that the engines' instrumentation resolves at build time.
 """
 
 import logging
@@ -15,17 +17,16 @@ from litestar.config.app import AppConfig
 from litestar.exceptions import ImproperlyConfiguredException, ValidationException
 from litestar.plugins import InitPluginProtocol
 
-from adapters.checkpoint.memory_checkpointer import MemoryCheckpointer
+from adapters.agents.fake.fake_agent import FakeAgentAdapter
 from adapters.http.dependencies import agent_service_state_key
 from adapters.http.guards import SETTINGS_STATE_KEY
 from adapters.http.rate_limit import SlidingWindowRateLimiter, rate_limiter_state_key
 from adapters.tracing.langfuse_observability import LangfuseObservability
 from adapters.tracing.noop_observability import NoopObservability
-from app.agents import AGENTS, RATE_LIMITS, AgentDefinition, RateLimitConfig
+from app.agents import AGENTS, RATE_LIMITS, AgentDefinition, RateLimitConfig, resolve_model
 from app.config import Settings
-from app.providers import ProviderResolver, resolve_model
 from domain.errors import InvalidAgentInputError, LLMConfigurationError, LLMUpstreamError
-from domain.ports import CheckpointerPort, ObservabilityPort
+from domain.ports import AgentWiring, ObservabilityPort, SessionStateCapability
 
 logger = logging.getLogger(__name__)
 
@@ -46,24 +47,28 @@ class AppPlugin(InitPluginProtocol):
 
         _guard_auth_config(settings)
         _guard_unique_agent_names(AGENTS)
-        checkpointer = MemoryCheckpointer()
-        _guard_single_worker(settings, checkpointer)
 
+        # Must precede every build_port call: Langfuse installs the global
+        # tracer provider the engines' instrumentation binds to.
         observability = _select_observability(settings)
-        resolver = ProviderResolver(settings)
 
         for definition in AGENTS:
             model = resolve_model(definition, settings)
-            provider = resolver.resolve(
-                agent_name=definition.name, provider_key=definition.provider, model=model
-            )
-            graph = definition.build_graph(provider.get_model(), checkpointer.get_checkpointer())
-            service = definition.build_service(
-                graph=graph,
+            wiring = AgentWiring(
+                agent_name=definition.name,
+                model=model,
+                api_key=settings.openai_api_key,
                 observability=observability,
-                namespace=definition.name,
                 tags=definition.tags,
+                session_max_entries=settings.session_max_entries,
             )
+            port = (
+                FakeAgentAdapter(definition.fake_output, observability)
+                if settings.use_fake_llm
+                else definition.build_port(wiring)
+            )
+            _guard_single_worker(settings, agent_name=definition.name, port=port)
+            service = definition.build_service(port, namespace=definition.name)
 
             app_config.state[agent_service_state_key(definition.name)] = service
             rate_limit = _rate_limit_for(definition.name, settings)
@@ -73,7 +78,11 @@ class AppPlugin(InitPluginProtocol):
             )
             app_config.route_handlers.append(definition.controller)
             logger.info(
-                "Agent %r wired: provider=%s model=%s", definition.name, definition.provider, model
+                "Agent %r wired: engine=%s model=%s fake=%s",
+                definition.name,
+                definition.engine,
+                model,
+                settings.use_fake_llm,
             )
 
         app_config.state.update({SETTINGS_STATE_KEY: settings})
@@ -117,11 +126,14 @@ def _rate_limit_for(name: str, settings: Settings) -> RateLimitConfig:
     )
 
 
-def _guard_single_worker(settings: Settings, checkpointer: CheckpointerPort) -> None:
-    if settings.workers > 1 and not checkpointer.is_persistent:
+def _guard_single_worker(settings: Settings, *, agent_name: str, port: object) -> None:
+    if settings.workers <= 1:
+        return
+    if isinstance(port, SessionStateCapability) and port.session_state_is_shared is False:
         raise ImproperlyConfiguredException(
-            "WORKERS > 1 requires a persistent checkpointer, but the in-memory "
-            "checkpointer is per-process. Run a single worker or wire a shared store."
+            f"WORKERS > 1 but agent {agent_name!r} keeps its session state in process "
+            "memory, which would split a conversation across workers. Run a single "
+            "worker or wire a shared session store."
         )
 
 

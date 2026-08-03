@@ -20,3 +20,8 @@ source_modules = domain
 forbidden_modules =
     litestar
     langfuse
+    langgraph
+    langchain
+    langchain_core
+    pydantic_ai
+    agno

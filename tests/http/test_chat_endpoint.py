@@ -4,9 +4,9 @@ import pytest
 from litestar import Litestar
 from litestar.testing import TestClient
 
+from adapters.agents.fake.canned_outputs import FAKE_CHAT_OUTPUT
 from adapters.chat.service import AgentService
 from adapters.http.guards import API_KEY_HEADER
-from adapters.llm.fake_provider import CANNED_REPLY
 from app.config import Settings
 from app.plugin import AppPlugin
 from domain.errors import LLMConfigurationError
@@ -31,7 +31,7 @@ def test_valid_key_and_fake_llm_returns_reply(client: TestClient) -> None:
 
     assert response.status_code == HTTP_OK
     body = response.json()
-    assert body["reply"] == CANNED_REPLY
+    assert body["reply"] == FAKE_CHAT_OUTPUT["reply"]
     assert body["session_id"]
     assert "trace_id" in body
 

@@ -1,18 +1,18 @@
 [project]
-name = "litestar-langgraph-langfuse-boilerplate"
+name = "litestar-agent-kit"
 version = "0.1.0"
-description = "Hexagonal Litestar + LangGraph + Langfuse chat boilerplate"
+description = "Hexagonal Litestar agent kit: Pydantic AI + Agno engines behind one AgentPort, traced with Langfuse"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "litestar>=2.13,<3",
-    "langgraph>=0.2,<0.3",
     "langfuse>=3,<4",
-    "langchain>=0.3,<0.4",
-    "langchain-openai",
     "pydantic-settings",
     "msgspec",
     "uvicorn",
+    "pydantic-ai-slim[openai]>=2.22.0",
+    "agno>=2.8.6",
+    "openinference-instrumentation-agno>=1.0.1",
 ]
 
 [project.optional-dependencies]
@@ -49,6 +49,11 @@ select = ["E", "F", "I", "TID", "UP", "B"]
 # the domain-no-frameworks contract; ruff here is a best-effort secondary signal.
 "litestar".msg = "Domain layer must not import litestar; keep framework code in adapters/app."
 "langfuse".msg = "Domain layer must not import langfuse; route observability through ObservabilityPort."
+"langgraph".msg = "langgraph was removed from this project; the domain speaks AgentPort only."
+"langchain".msg = "langchain was removed from this project; the domain speaks AgentPort only."
+"langchain_core".msg = "langchain_core was removed from this project; the domain speaks AgentPort only."
+"pydantic_ai".msg = "Domain layer must not import pydantic_ai; engines live behind AgentPort in adapters/agents."
+"agno".msg = "Domain layer must not import agno; engines live behind AgentPort in adapters/agents."
 
 [tool.ruff.lint.per-file-ignores]
 # The banned-api rule above is only meaningful for the domain subtree; every other

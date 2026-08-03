@@ -1,23 +1,22 @@
 """The chat adapter's application service.
 
-`AgentService` is the chat-shaped wrapper over the generic `AgentEngine`: it turns
-a single user message into a graph run and a single reply, resolving the session,
-attaching the `chat` tag, and returning a plain `ChatResult`. It knows nothing
-about HTTP, LLM vendors, or the tracing backend — only the engine it wraps.
+`AgentService` is the chat-shaped wrapper over any `AgentPort`: it turns a
+single user message into one agent run and a single reply. Tracing belongs to
+the agent adapter, not here — this service never sees the observability port,
+it only reads the engine-agnostic `AgentResult` and lifts `output["reply"]`
+into a plain `ChatResult`.
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Any
 
-from langchain_core.messages import BaseMessage, HumanMessage
-from langgraph.graph.state import CompiledStateGraph
-
-from domain.engine import AgentEngine
 from domain.errors import LLMUpstreamError
-from domain.ports import ObservabilityPort
+from domain.models import AgentRequest
+from domain.ports import AgentPort
 
 DEFAULT_NAMESPACE = "chat"
-DEFAULT_TAGS = ("chat",)
+REPLY_KEY = "reply"
 
 
 @dataclass(frozen=True)
@@ -30,19 +29,11 @@ class ChatResult:
 
 
 class AgentService:
-    """Runs chat turns through the generic engine with the chat graph attached."""
+    """Runs chat turns through the injected agent port."""
 
-    def __init__(
-        self,
-        graph: CompiledStateGraph,
-        observability: ObservabilityPort,
-        *,
-        namespace: str = DEFAULT_NAMESPACE,
-        tags: Sequence[str] = DEFAULT_TAGS,
-    ) -> None:
-        self._engine = AgentEngine.for_agent(
-            name=namespace, graph=graph, observability=observability, tags=tags
-        )
+    def __init__(self, agent: AgentPort, *, namespace: str = DEFAULT_NAMESPACE) -> None:
+        self._agent = agent
+        self._namespace = namespace
 
     async def run(
         self,
@@ -51,21 +42,14 @@ class AgentService:
         session_id: str | None,
         user_id: str | None = None,
     ) -> ChatResult:
-        result = await self._engine.run(
-            input={"messages": [HumanMessage(content=message)]},
-            context_id=session_id,
-            user_id=user_id,
-        )
+        request = AgentRequest(input=message, context_id=session_id, user_id=user_id)
+        result = await self._agent.run(request)
         reply = _extract_reply(result.output)
         return ChatResult(session_id=result.context_id, reply=reply, trace_id=result.trace_id)
 
 
-def _extract_reply(state: dict) -> str:
-    messages: list[BaseMessage] = state.get("messages", [])
-    if not messages:
-        raise LLMUpstreamError("Graph produced no messages to reply with.")
-
-    content = messages[-1].content
-    if isinstance(content, str):
-        return content
-    return str(content)
+def _extract_reply(output: Mapping[str, Any]) -> str:
+    reply = output.get(REPLY_KEY)
+    if not reply:
+        raise LLMUpstreamError("Agent produced no reply.")
+    return reply if isinstance(reply, str) else str(reply)

@@ -1,8 +1,8 @@
 """Shared test fixtures.
 
-Everything here runs with the fake LLM provider and no-op observability, so the
-suite needs no network, no credentials, and no Docker. The `client` fixture wires
-a real Litestar app through `AppPlugin` with a known test API key.
+Everything here runs with the fake agent adapter and no-op observability, so
+the suite needs no network, no credentials, and no Docker. The `client` fixture
+wires a real Litestar app through `AppPlugin` with a known test API key.
 """
 
 from collections.abc import Iterator
@@ -10,10 +10,9 @@ from collections.abc import Iterator
 import pytest
 from litestar.testing import TestClient
 
-from adapters.chat.graph import build_chat_graph
+from adapters.agents.fake.canned_outputs import FAKE_CHAT_OUTPUT
+from adapters.agents.fake.fake_agent import FakeAgentAdapter
 from adapters.chat.service import AgentService
-from adapters.checkpoint.memory_checkpointer import MemoryCheckpointer
-from adapters.llm.fake_provider import FakeProvider
 from adapters.tracing.noop_observability import NoopObservability
 from app.config import Settings
 from app.plugin import AppPlugin
@@ -22,32 +21,15 @@ TEST_API_KEY = "test-secret-key"
 
 
 @pytest.fixture
-def fake_provider() -> FakeProvider:
-    return FakeProvider()
-
-
-@pytest.fixture
 def noop_observability() -> NoopObservability:
     return NoopObservability()
 
 
 @pytest.fixture
-def memory_checkpointer() -> MemoryCheckpointer:
-    return MemoryCheckpointer()
-
-
-@pytest.fixture
-def agent_service(
-    fake_provider: FakeProvider,
-    noop_observability: NoopObservability,
-    memory_checkpointer: MemoryCheckpointer,
-) -> AgentService:
-    graph = build_chat_graph(
-        fake_provider.get_model(),
-        memory_checkpointer.get_checkpointer(),
-    )
+def agent_service(noop_observability: NoopObservability) -> AgentService:
     return AgentService(
-        graph=graph, observability=noop_observability, namespace="chat", tags=("chat",)
+        FakeAgentAdapter(FAKE_CHAT_OUTPUT, noop_observability, tags=("chat",)),
+        namespace="chat",
     )
 
 
