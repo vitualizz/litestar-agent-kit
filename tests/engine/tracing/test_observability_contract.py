@@ -7,7 +7,11 @@ stubbed: seeding the real singleton would install a global tracer provider and
 spawn background exporters, which the injected provider exists to avoid.
 """
 
+import os
+import subprocess
+import sys
 from datetime import datetime
+from pathlib import Path
 
 import pytest
 from opentelemetry.sdk.trace import TracerProvider
@@ -25,6 +29,9 @@ from engine.tracing.langfuse_observability import (
 from engine.tracing.noop_observability import NoopObservability
 
 TRACE_ID_HEX_LENGTH = 32
+
+
+SRC_ROOT = Path(__file__).resolve().parents[3] / "src"
 
 
 class _StubClient:
@@ -150,3 +157,28 @@ def test_langfuse_span_coerces_non_serializable_value(
 
     attributes = span_exporter.get_finished_spans()[0].attributes
     assert isinstance(attributes[f"{METADATA_ATTRIBUTE_PREFIX}.created_at"], str)
+
+
+def test_adapter_constructs_against_the_real_langfuse_client() -> None:
+    """Guards the one thing the stubbed client cannot: the real SDK call.
+
+    Every other test here replaces `get_client` with a stub accepting `**_`, so a
+    wrong keyword argument reaches nothing and the suite stays green while a
+    configured deployment fails to boot on a TypeError. This constructs the
+    adapter for real. It runs in a subprocess because seeding the Langfuse
+    singleton installs a process-global tracer provider that would bleed into
+    every later test. Placeholder credentials only; the constructor does no I/O.
+    """
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from engine.tracing.langfuse_observability import LangfuseObservability;"
+            " LangfuseObservability('pk-lf-placeholder', 'sk-lf-placeholder',"
+            " 'http://localhost:3000')",
+        ],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "PYTHONPATH": str(SRC_ROOT)},
+    )
+    assert result.returncode == 0, result.stderr

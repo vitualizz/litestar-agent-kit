@@ -9,8 +9,15 @@ __pycache__/
 # uv / venv
 .venv/
 
-# Environment secrets — never commit the real .env, only .env.example
-.env
+# Environment secrets. Deny every .env variant and re-allow only the template:
+# a deny-list of just `.env` misses the `.env.production` this repo's own README
+# tells you to create, and the first commit of a secret is the one you can never
+# take back.
+.env*
+!.env.example
+
+# Private keys / certificates — same reasoning
+*.pem
 
 # Editors / OS
 .DS_Store
