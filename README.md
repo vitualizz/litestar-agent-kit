@@ -143,25 +143,58 @@ git commit -m "Initial commit from litestar-agent-kit"
 
 ## Quickstart
 
+### First: prove it runs, with nothing else installed
+
+No Docker, no credentials, no network. This is the cheapest signal that your
+clone is sound, and it is worth doing before anything else.
+
 ```bash
-# 1. Create your local config from the template.
 cp .env.example .env
-
-# 2. Bring up the Langfuse infrastructure stack.
-docker compose up -d
-
-# 3. Wait until every service reports healthy.
-docker compose ps
-
-# 4. Install the Python dependencies.
 uv sync --extra dev
+just check                                   # 60 tests, layering contracts, lint
 
-# 5. Run the app on the host (not in Docker).
-uv run litestar --app app.asgi:app run
+USE_FAKE_LLM=true AUTH_ENABLED=false just run
+curl http://127.0.0.1:8000/health            # {"status":"ok"}
+curl -X POST http://127.0.0.1:8000/chat \
+  -H "Content-Type: application/json" \
+  -d '{"message":"Hello"}'                   # canned reply, no LLM involved
 ```
 
+`USE_FAKE_LLM=true` swaps every agent for a deterministic offline stand-in, so
+nothing leaves your machine and no key is needed.
+
+### Then: a real model
+
+Put your `OPENAI_API_KEY` in `.env`, drop `USE_FAKE_LLM`, and run `just run`.
+The same `curl` now answers from the model. Tracing is still off — that is the
+next step, not a failure.
+
+### Finally: tracing
+
+```bash
+just langfuse-up          # docker compose up -d
+docker compose ps         # wait until EVERY service reports healthy
+```
+
+**Now do the one step nothing can automate for you.** Open
+<http://localhost:3000>, sign up, create an organization and a project, and
+generate an API key pair. Put the two values in `.env` as
+`LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY`, then restart the app.
+
+This is where most first runs stall: without those keys the app starts fine and
+traces silently go nowhere, because the tracer falls back to a no-op rather than
+failing. (You can skip the clicking by filling the `LANGFUSE_INIT_*` variables
+in `.env` before the first `langfuse-up` — Langfuse then bootstraps itself.)
+
+To confirm the loop actually closes, call `/chat`, copy the `trace_id` from the
+response, and find it in the Langfuse UI. A `trace_id` in the response only
+means an id was minted locally; seeing it in the UI is what proves the export
+works.
+
+Shut the stack down with `just langfuse-down`.
+
 **Optional — run the app in a container instead.** If you'd rather not install
-the Python toolchain, steps 4 and 5 can be replaced by:
+the Python toolchain, `uv sync` and `just run` can be replaced by:
 
 ```bash
 docker compose --profile app watch    # or: just app-watch
@@ -181,16 +214,21 @@ Two deliberate differences from a "just make it run" container:
   bypasses most host firewalls, so the default keeps a billed LLM endpoint off
   your LAN. Set `APP_BIND` (for example `APP_BIND=0.0.0.0`) in `.env` to share
   it on purpose.
-- **`API_KEY` has no fallback.** Unlike every other value in `compose.yaml`,
-  the app service passes `API_KEY` straight through with no placeholder, so with
-  `AUTH_ENABLED=true` and no key the container refuses to start instead of
-  serving behind a key published in this repo. `cp .env.example .env` already
-  sets one.
+- **`API_KEY` has no fallback in `compose.yaml`.** Every other value there has a
+  `${VAR:-placeholder}` default; this one does not, so a run with no `.env` and
+  `AUTH_ENABLED=true` refuses to start rather than serving behind a key
+  published in this repo. `.env.example` does ship a value, so
+  `cp .env.example .env` still starts first time — the difference is that the
+  key is then one you can see and change, not one Compose supplied silently.
 
 The container also runs as an unprivileged user (uid `10001`), which is why
 Compose Watch can still write into `/app/src`.
 
-Then call the chat endpoint (the `X-API-Key` value is the `API_KEY` from `.env`):
+## Calling the agents
+
+The Quickstart above disabled auth to keep the first run frictionless. With
+`AUTH_ENABLED=true` — the default — every agent endpoint wants the `API_KEY`
+from your `.env`, sent as `X-API-Key`:
 
 ```bash
 curl -X POST http://127.0.0.1:8000/chat \

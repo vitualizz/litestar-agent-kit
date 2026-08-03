@@ -1,8 +1,11 @@
 # Task runner recipes. Run `just <recipe>`.
 
 # Start the app locally on the host (the default way to run it).
+# --reload keeps this on par with the container path, where Compose Watch
+# restarts the process on every edit. Without it the two ways to run the app
+# would behave differently for the same file change.
 run:
-    uv run litestar --app app.asgi:app run --host 127.0.0.1 --port 8000
+    uv run litestar --app app.asgi:app run --host 127.0.0.1 --port 8000 --reload
 
 # Alternative: run the app in a container next to Langfuse, re-syncing src/ on
 # every edit. Opt-in via the `app` profile; foreground, Ctrl-C to stop.
