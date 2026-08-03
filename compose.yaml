@@ -278,7 +278,16 @@ services:
     entrypoint: >
       sh -c "mkdir -p /data/langfuse && minio server /data --console-address :9001"
     healthcheck:
-      test: ["CMD", "curl", "--silent", "--fail", "http://localhost:9000/minio/health/ready"]
+      # `mc`, not curl/wget: this Chainguard image is minimal and ships NEITHER,
+      # so the usual `curl .../minio/health/ready` check can never pass and
+      # langfuse-web — which gates on service_healthy — never starts. `mc` is
+      # bundled with the server and its built-in `local` alias already points at
+      # http://localhost:9000, so no `mc alias set` is needed. It probes the same
+      # readiness endpoint, so this still means "ready to serve", not merely
+      # "port is open" (which is all a bash /dev/tcp probe would prove).
+      # Caveat: while the server is down `mc ready` retries instead of failing
+      # fast — `timeout` below is what ends each attempt, so keep it set.
+      test: ["CMD", "mc", "ready", "local"]
       interval: 10s
       timeout: 5s
       retries: 10
