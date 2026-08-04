@@ -63,21 +63,26 @@ just langfuse-up          # docker compose up -d
 docker compose ps         # wait until EVERY service reports healthy
 ```
 
-**Now do the one step nothing can automate for you.** Open
-<http://localhost:3000>, sign up, create an organization and a project, and
-generate an API key pair. Put the two values in `.env` as `LANGFUSE_PUBLIC_KEY`
-and `LANGFUSE_SECRET_KEY`, then restart the app.
-
-This is where most first runs stall: without those keys the app starts fine and
-traces silently go nowhere, because the tracer falls back to a no-op rather
-than failing. (You can skip the clicking by filling the `LANGFUSE_INIT_*`
-variables in `.env` before the first `langfuse-up` — Langfuse then bootstraps
-itself.)
+No browser step: `.env.example` ships the `LANGFUSE_INIT_*` variables, so on its
+first boot Langfuse provisions an organization, a project, a login and the API
+key pair — and that pair is the `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY`
+the app already reads. Restart the app and traces flow. The trade is visible on
+purpose: `.env.example` now carries a **working** Langfuse credential pair
+instead of an inert one, the same class of local-dev secret as the Postgres,
+ClickHouse, MinIO and NextAuth passwords already in it.
 
 To confirm the loop actually closes, call `/chat`, copy the `trace_id` from the
-response, and find it in the Langfuse UI. A `trace_id` in the response only
-means an id was minted locally; seeing it in the UI is what proves the export
-works.
+response, and find it in the UI at <http://localhost:3000> — sign in with the
+`LANGFUSE_INIT_USER_EMAIL` / `LANGFUSE_INIT_USER_PASSWORD` from your `.env`. A
+`trace_id` in the response only means an id was minted locally; seeing it in the
+UI is what proves the export works.
+
+**Prefer to onboard by hand**, or pointing at a Langfuse you already run? Clear
+the `LANGFUSE_INIT_*` lines before the first `langfuse-up`, then sign up at
+<http://localhost:3000>, create an organization and a project, generate an API
+key pair, and put the two values in `.env` as `LANGFUSE_PUBLIC_KEY` and
+`LANGFUSE_SECRET_KEY`. Without them the app starts fine and traces silently go
+nowhere, because the tracer falls back to a no-op rather than failing.
 
 Shut the stack down with `just langfuse-down`.
 

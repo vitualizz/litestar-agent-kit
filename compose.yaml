@@ -46,7 +46,7 @@ services:
     ports:
       # Loopback by default: "8000:8000" binds 0.0.0.0, and published ports skip
       # host firewall rules — that exposes a billed endpoint to the LAN.
-      - "${APP_BIND:-127.0.0.1}:8000:8000"
+      - "${APP_BIND:-127.0.0.1}:${APP_PORT:-8000}:8000"
     networks:
       # front-tier only: no business reaching postgres/clickhouse/redis/minio.
       - front-tier
@@ -58,6 +58,7 @@ services:
       LLM_MODEL: ${LLM_MODEL:-gpt-4o-mini}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       USE_FAKE_LLM: ${USE_FAKE_LLM:-false}
+      # Not placeholders: LANGFUSE_INIT_PROJECT_*_KEY provisions this exact pair.
       LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-pk-lf-local-dev-public-key}
       LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-sk-lf-local-dev-secret-key}
       # Hardcoded: on this network Langfuse answers at its service name, not at
@@ -94,7 +95,7 @@ services:
       # LANGFUSE_WEB_BIND=127.0.0.1 in .env to stop publishing off-box —
       # compose.prod.yaml expects this to already be tightened, since it can't
       # safely replace a ports entry via file merging.
-      - "${LANGFUSE_WEB_BIND:-0.0.0.0}:3000:3000"
+      - "${LANGFUSE_WEB_BIND:-0.0.0.0}:${LANGFUSE_WEB_PORT:-3000}:3000"
     networks:
       - front-tier
       - back-tier
@@ -114,7 +115,9 @@ services:
       # --- Core connections -------------------------------------------------
       DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-local-dev-postgres-password}@postgres:5432/${POSTGRES_DB:-langfuse}
       NEXTAUTH_SECRET: ${NEXTAUTH_SECRET:-local-dev-nextauth-secret}
-      NEXTAUTH_URL: ${NEXTAUTH_URL:-http://localhost:3000}
+      # Follows LANGFUSE_WEB_PORT: this is the URL the browser is sent back to,
+      # so it must be the HOST port, not the container's fixed 3000.
+      NEXTAUTH_URL: ${NEXTAUTH_URL:-http://localhost:${LANGFUSE_WEB_PORT:-3000}}
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:-0000000000000000000000000000000000000000000000000000000000000000}
       SALT: ${SALT:-local-dev-salt}
       TELEMETRY_ENABLED: "false"
@@ -150,11 +153,10 @@ services:
       LANGFUSE_S3_BATCH_EXPORT_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minio}
       LANGFUSE_S3_BATCH_EXPORT_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-local-dev-minio-password}
       LANGFUSE_S3_BATCH_EXPORT_FORCE_PATH_STYLE: "true"
-      # --- Headless bootstrap (OPTIONAL) ------------------------------------
-      # Set these to skip onboarding in the browser. The valueless `KEY:` is
-      # deliberate: it omits the variable when the host has not set it, whereas
-      # `${LANGFUSE_INIT_ORG_ID}` would pass an EMPTY STRING, which the init
-      # script treats as a value and then hangs on forever.
+      # --- Headless bootstrap -----------------------------------------------
+      # `.env.example` sets these, so the first boot provisions the org, project,
+      # login and the API key pair above — no browser onboarding. Keep the
+      # valueless `KEY:`: `${VAR}` passes an EMPTY STRING, which hung init before.
       LANGFUSE_INIT_ORG_ID:
       LANGFUSE_INIT_ORG_NAME:
       LANGFUSE_INIT_PROJECT_ID:
