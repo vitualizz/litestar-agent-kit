@@ -31,64 +31,48 @@ volumes:
   langfuse_redis_data:
 
 services:
-  # OPT-IN: gated behind the `app` profile, so a plain `docker compose up -d`
-  # still starts Langfuse only and the host `uv run` path keeps working
-  # untouched. Start it with `docker compose --profile app watch` (or
-  # `just app-watch`). No `<<: *defaults` on purpose — an always-restarting
-  # container fights Watch's own restart cycle when the app fails to boot.
+  # Opt-in: `docker compose --profile app watch`, or `just app-watch`. A plain
+  # `up` starts Langfuse only. No `<<: *defaults` — an always-restarting
+  # container fights Watch's own restart cycle.
   app:
     profiles: ["app"]
     build: .
-    # Dropping `<<: *defaults` also drops its log cap, which is not optional
-    # here: an app that crash-loops under Watch writes to the host disk forever.
+    # Log cap, lost with `<<: *defaults`: a crash-loop fills the host disk.
     logging:
       driver: json-file
       options:
         max-size: "10m"
         max-file: "3"
     ports:
-      # Loopback by default, so the container matches the native path (the app's
-      # own HOST default is 127.0.0.1). A bare "8000:8000" binds 0.0.0.0, and
-      # published ports are inserted AHEAD of most host firewall rules — that
-      # would hand the whole LAN an endpoint that spends money on every call.
-      # Set APP_BIND to publish wider, deliberately; same shape as
-      # LANGFUSE_WEB_BIND below.
+      # Loopback by default: "8000:8000" binds 0.0.0.0, and published ports skip
+      # host firewall rules — that exposes a billed endpoint to the LAN.
       - "${APP_BIND:-127.0.0.1}:8000:8000"
     networks:
-      # front-tier ONLY. The app talks to langfuse-web, which straddles both
-      # tiers; it has no business reaching postgres/clickhouse/redis/minio.
+      # front-tier only: no business reaching postgres/clickhouse/redis/minio.
       - front-tier
     environment:
       AUTH_ENABLED: ${AUTH_ENABLED:-true}
-      # No placeholder fallback on purpose, unlike every other value here: the
-      # app refuses to boot when AUTH_ENABLED is true and API_KEY is empty, and
-      # a default would SATISFY that check with a key published in this repo —
-      # turning a fail-closed guard into a public credential. Empty is falsy for
-      # the check, so an unset API_KEY still stops the container.
+      # No fallback on purpose: a default would satisfy the app's fail-closed
+      # auth check with a key published in this repo.
       API_KEY: ${API_KEY:-}
       LLM_MODEL: ${LLM_MODEL:-gpt-4o-mini}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       USE_FAKE_LLM: ${USE_FAKE_LLM:-false}
       LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-pk-lf-local-dev-public-key}
       LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-sk-lf-local-dev-secret-key}
-      # Hardcoded, deliberately NOT `${LANGFUSE_BASE_URL:-...}`: on this network
-      # Langfuse answers at its service name, never at the `localhost:3000` a
-      # host-shaped `.env` carries. A real env var also outranks the .env file in
-      # pydantic-settings precedence, so this value wins even if .env disagrees.
+      # Hardcoded: on this network Langfuse answers at its service name, not at
+      # the localhost:3000 a host-shaped .env carries.
       LANGFUSE_BASE_URL: http://langfuse-web:3000
       SESSION_MAX_ENTRIES: ${SESSION_MAX_ENTRIES:-1000}
       RATE_LIMIT_MAX_REQUESTS: ${RATE_LIMIT_MAX_REQUESTS:-30}
       RATE_LIMIT_WINDOW_SECONDS: ${RATE_LIMIT_WINDOW_SECONDS:-60}
       WORKERS: ${WORKERS:-1}
-      # Also hardcoded: the app's own 127.0.0.1 default accepts nothing from
-      # outside the container. The command in the Dockerfile passes --host
-      # explicitly for the same reason; this keeps settings agreeing with it.
+      # The app's 127.0.0.1 default accepts nothing from outside the container.
       HOST: 0.0.0.0
       PORT: "8000"
     develop:
       watch:
-        # sync+restart, not plain sync: nothing in the container reloads on its
-        # own (no --reload), so the process must come back to pick up an edit.
+        # sync+restart: nothing in the container reloads on its own.
         - action: sync+restart
           path: ./src
           target: /app/src
@@ -115,12 +99,18 @@ services:
       - front-tier
       - back-tier
     healthcheck:
-      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:3000/api/public/health"]
+      # 127.0.0.1, not `localhost`: inside this image localhost resolves to ::1,
+      # where nothing listens. Needs HOSTNAME: 0.0.0.0 below to work.
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:3000/api/public/health"]
       interval: 10s
       timeout: 5s
       retries: 10
       start_period: 60s
     environment:
+      # Langfuse binds `process.env.HOSTNAME || '0.0.0.0'`, and Docker sets
+      # HOSTNAME to the container id — so it listened on ONE network only,
+      # breaking the healthcheck, the published port and the app service at once.
+      HOSTNAME: 0.0.0.0
       # --- Core connections -------------------------------------------------
       DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-local-dev-postgres-password}@postgres:5432/${POSTGRES_DB:-langfuse}
       NEXTAUTH_SECRET: ${NEXTAUTH_SECRET:-local-dev-nextauth-secret}
@@ -160,16 +150,20 @@ services:
       LANGFUSE_S3_BATCH_EXPORT_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minio}
       LANGFUSE_S3_BATCH_EXPORT_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-local-dev-minio-password}
       LANGFUSE_S3_BATCH_EXPORT_FORCE_PATH_STYLE: "true"
-      # --- Headless bootstrap (do NOT quote these values) -------------------
-      LANGFUSE_INIT_ORG_ID: ${LANGFUSE_INIT_ORG_ID}
-      LANGFUSE_INIT_ORG_NAME: ${LANGFUSE_INIT_ORG_NAME}
-      LANGFUSE_INIT_PROJECT_ID: ${LANGFUSE_INIT_PROJECT_ID}
-      LANGFUSE_INIT_PROJECT_NAME: ${LANGFUSE_INIT_PROJECT_NAME}
-      LANGFUSE_INIT_PROJECT_PUBLIC_KEY: ${LANGFUSE_INIT_PROJECT_PUBLIC_KEY}
-      LANGFUSE_INIT_PROJECT_SECRET_KEY: ${LANGFUSE_INIT_PROJECT_SECRET_KEY}
-      LANGFUSE_INIT_USER_EMAIL: ${LANGFUSE_INIT_USER_EMAIL}
-      LANGFUSE_INIT_USER_NAME: ${LANGFUSE_INIT_USER_NAME}
-      LANGFUSE_INIT_USER_PASSWORD: ${LANGFUSE_INIT_USER_PASSWORD}
+      # --- Headless bootstrap (OPTIONAL) ------------------------------------
+      # Set these to skip onboarding in the browser. The valueless `KEY:` is
+      # deliberate: it omits the variable when the host has not set it, whereas
+      # `${LANGFUSE_INIT_ORG_ID}` would pass an EMPTY STRING, which the init
+      # script treats as a value and then hangs on forever.
+      LANGFUSE_INIT_ORG_ID:
+      LANGFUSE_INIT_ORG_NAME:
+      LANGFUSE_INIT_PROJECT_ID:
+      LANGFUSE_INIT_PROJECT_NAME:
+      LANGFUSE_INIT_PROJECT_PUBLIC_KEY:
+      LANGFUSE_INIT_PROJECT_SECRET_KEY:
+      LANGFUSE_INIT_USER_EMAIL:
+      LANGFUSE_INIT_USER_NAME:
+      LANGFUSE_INIT_USER_PASSWORD:
 
   langfuse-worker:
     image: docker.io/langfuse/langfuse-worker:3
